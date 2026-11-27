@@ -6,7 +6,7 @@ services:
     ports:
       - "3888:3888"
     volumes:
-      - /mnt/user/appdata/tsusage-hub/data:/data
+      - ./data:/data # 也可改为宿主机绝对路径，例如 /path/to/data/tsusage-hub:/data
     environment:
       - PORT=3888
       - DB_PATH=/data/usage.db

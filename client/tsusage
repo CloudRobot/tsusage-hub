@@ -1,0 +1,3 @@
+#!/bin/sh
+# tsusage - alias for ts
+exec node "$HOME/.local/share/tsdaily/tsdaily.mjs" "$@"
