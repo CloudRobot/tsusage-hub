@@ -1202,15 +1202,24 @@
     }
 
     function osBadgeHtml(osStr, machineName) {
-      const o = (osStr || '').toLowerCase();
-      const m = (machineName || '').toLowerCase();
-      if (o === 'win32' || o.includes('win') || m.startsWith('win')) {
-        return `<span class="os-badge win" title="Windows">Win</span>`;
-      }
-      if (o === 'darwin' || o.includes('mac') || m.startsWith('mac')) {
+      const o = (osStr || '').trim().toLowerCase();
+      const m = (machineName || '').trim().toLowerCase();
+      if (o === 'darwin' || o === 'macos' || o.includes('mac')) {
         return `<span class="os-badge mac" title="macOS">Mac</span>`;
       }
-      if (o === 'linux' || m.startsWith('linux')) {
+      if (o === 'win32' || o === 'windows' || o.startsWith('win')) {
+        return `<span class="os-badge win" title="Windows">Win</span>`;
+      }
+      if (o === 'linux' || o.startsWith('linux')) {
+        return `<span class="os-badge linux" title="Linux">Linux</span>`;
+      }
+      if (m.startsWith('mac')) {
+        return `<span class="os-badge mac" title="macOS">Mac</span>`;
+      }
+      if (m.startsWith('win')) {
+        return `<span class="os-badge win" title="Windows">Win</span>`;
+      }
+      if (m.startsWith('linux')) {
         return `<span class="os-badge linux" title="Linux">Linux</span>`;
       }
       return `<span class="os-badge other" title="终端设备">端</span>`;
