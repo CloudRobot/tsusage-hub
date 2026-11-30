@@ -3,7 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0071e3">
   <title>Token Usage Hub - 多端用量全景监控</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%20fill='none'%3E%3Cdefs%3E%3ClinearGradient%20id='g'%20x1='4'%20y1='4'%20x2='60'%20y2='60'%20gradientUnits='userSpaceOnUse'%3E%3Cstop%20offset='0%25'%20stop-color='%230a84ff'/%3E%3Cstop%20offset='58%25'%20stop-color='%230066dc'/%3E%3Cstop%20offset='100%25'%20stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect%20x='2'%20y='2'%20width='60'%20height='60'%20rx='15'%20fill='url(%23g)'/%3E%3Ccircle%20cx='32'%20cy='32'%20r='18'%20stroke='rgba(255,255,255,0.25)'%20stroke-width='4.5'/%3E%3Cpath%20d='M19.27%2044.73%20A18%2018%200%201%201%2048.31%2039.61'%20stroke='%23ffffff'%20stroke-width='4.8'%20stroke-linecap='round'/%3E%3Cpath%20d='M32%2020.5C33.5%2028.2%2035.8%2030.5%2043.5%2032C35.8%2033.5%2033.5%2035.8%2032%2043.5C30.5%2035.8%2028.2%2033.5%2020.5%2032C28.2%2030.5%2030.5%2028.2%2032%2020.5Z'%20fill='%23ffffff'/%3E%3Ccircle%20cx='19.27'%20cy='44.73'%20r='2.8'%20fill='%23ffffff'/%3E%3Ccircle%20cx='48.31'%20cy='39.61'%20r='4.2'%20fill='%2334c759'%20stroke='%23ffffff'%20stroke-width='1.8'/%3E%3C/svg%3E">
   <style>
     :root {
       --bg: #f5f5f7;
@@ -53,6 +55,29 @@
       gap: 16px;
       margin-bottom: 18px;
     }
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+    }
+    .brand-logo {
+      width: 42px;
+      height: 42px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 11px;
+      box-shadow: 0 4px 12px rgba(0, 113, 227, 0.22), 0 1px 3px rgba(0, 0, 0, 0.08);
+      transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease;
+      user-select: none;
+    }
+    .brand-logo:hover {
+      transform: translateY(-1px) scale(1.03);
+      box-shadow: 0 6px 16px rgba(0, 113, 227, 0.28), 0 2px 4px rgba(0, 0, 0, 0.08);
+    }
+    .brand-logo svg { width: 100%; height: 100%; display: block; }
+    .brand-copy { min-width: 0; }
     .title-group h1 {
       font-size: 23px;
       font-weight: 700;
@@ -327,6 +352,9 @@
     @media (max-width: 560px) {
       .grid-4 { grid-template-columns: 1fr; }
       body { padding: 16px 12px 44px; }
+      .brand-lockup { gap: 10px; }
+      .brand-logo { width: 36px; height: 36px; border-radius: 9px; }
+      .title-group h1 { font-size: 20px; }
     }
 
     .card {
@@ -791,11 +819,37 @@
     <!-- 顶部栏 -->
     <header>
       <div class="title-group">
-        <h1>
-          <span class="badge-live"></span> Token Usage Hub
-          <span class="tz-pill" id="headerTzBadge" title="所有端本地统一转换至东八区，云端仅展示">UTC+8</span>
-        </h1>
-        <p id="headerSubText">个人多设备 AI 算力账本与全景分析看板 · 统计与时间统一按东八区 (Asia/Shanghai)</p>
+        <div class="brand-lockup">
+          <div class="brand-logo" title="Token Usage Hub">
+            <svg viewBox="0 0 64 64" width="42" height="42" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <defs>
+                <linearGradient id="tuhLogoBg" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#0a84ff"/>
+                  <stop offset="58%" stop-color="#0066dc"/>
+                  <stop offset="100%" stop-color="#4f46e5"/>
+                </linearGradient>
+                <linearGradient id="tuhSparkGrad" x1="21" y1="21" x2="43" y2="43" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#ffffff"/>
+                  <stop offset="100%" stop-color="#dbeafe"/>
+                </linearGradient>
+              </defs>
+              <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#tuhLogoBg)"/>
+              <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/>
+              <circle cx="32" cy="32" r="18" stroke="rgba(255,255,255,0.24)" stroke-width="4.2"/>
+              <path d="M 19.27 44.73 A 18 18 0 1 1 48.31 39.61" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round"/>
+              <path d="M32 20.5 C33.5 28.2 35.8 30.5 43.5 32 C35.8 33.5 33.5 35.8 32 43.5 C30.5 35.8 28.2 33.5 20.5 32 C28.2 30.5 30.5 28.2 32 20.5 Z" fill="url(#tuhSparkGrad)"/>
+              <circle cx="19.27" cy="44.73" r="2.7" fill="#ffffff"/>
+              <circle cx="48.31" cy="39.61" r="4.1" fill="#34c759" stroke="#ffffff" stroke-width="1.8"/>
+            </svg>
+          </div>
+          <div class="brand-copy">
+            <h1>
+              <span class="badge-live"></span> Token Usage Hub
+              <span class="tz-pill" id="headerTzBadge" title="所有端本地统一转换至东八区，云端仅展示">UTC+8</span>
+            </h1>
+            <p id="headerSubText">个人多设备 AI 算力账本与全景分析看板 · 统计与时间统一按东八区 (Asia/Shanghai)</p>
+          </div>
+        </div>
       </div>
 
       <div class="controls">
