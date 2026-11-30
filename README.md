@@ -130,7 +130,7 @@ docker compose pull && docker compose up -d
 
 ## 三、客户端快速配置（各台电脑）
 
-> 详细跨平台安装步骤（macOS / Linux / Windows 及定时同步配置）请查看 [client/README.md](client/README.md)。
+> 详细跨平台安装步骤（macOS / Linux / Windows、定时同步配置，以及 Cindy / 自定义隔离目录在 `tokscale` 中配置 `extraScanPaths` 与 Magpie ACP 去重说明）请查看 [client/README.md](client/README.md)。
 
 ### 1. 修改脚本顶部配置区（无需系统环境变量）
 将 `client/tsdaily.mjs`（及入口文件 `tsusage` / `tsusage.cmd`）复制到目标电脑后，直接编辑 `tsdaily.mjs` 顶部的配置常量即可：
