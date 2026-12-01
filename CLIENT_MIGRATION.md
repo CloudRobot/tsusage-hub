@@ -24,7 +24,7 @@
 - **纯客户端时区对齐（零系统改动）**：脚本仅**读取**本机系统时区与 `tokscale` 桶时区，在脚本内部通过 `Intl` 显式时区计算将所有数据统一对齐至东八区（`Asia/Shanghai` / `UTC+8`），**绝不修改系统环境变量或外部工具配置**。
   - 若本机位于非东八区（如美西、欧洲等），脚本自动扩大查询窗口并调用 `tokscale hourly` 按小时重归到东八区日期（保证整数 Token 总量守恒）。
 - **零自定义环境变量**：云端地址、当前电脑端名称、鉴权 Token 全部集中在 `tsdaily.mjs` 顶部配置区，不同电脑复制后直接修改对应常量即可。
-- **多数据源融合与自动去重**：基于 `tokscale`（支持 Claude Code、Codex、Cursor、OpenCode、Antigravity、Gemini CLI、Copilot 等 50+ 软件），内置 Codex / `chatgpt-work` 细粒度拆分，支持离线 Trae（SQLCipher）与 Cindy（`pi` / `codex` / `claude-code`），并支持通过 `tokscale` 的 `scanner.extraScanPaths` 扩展额外扫描目录及自动核销 Magpie 本地 ACP 代理造成的重复统计。
+- **多数据源融合与去重**：基于 `tokscale`（支持 Claude Code、Codex、Cursor、OpenCode、Antigravity、Gemini CLI、Copilot 等 50+ 软件），内置 Codex / `chatgpt-work` 细粒度拆分与离线 Trae（SQLCipher），不读取也不统计 Cindy 数据库（所有调度均归入其实际对应的底层 Harness Agent，如 `pi` / `codex` / `claude` / `antigravity-cli`），并支持通过 `tokscale` 的 `scanner.extraScanPaths` 扩展额外扫描目录。
 
 ### 3. 运行环境要求
 - **Node.js >= 22.5.0**（推荐 Node 22 LTS 或 Node 24，依赖内置模块 `node:sqlite`）。
@@ -176,9 +176,9 @@ Register-ScheduledTask -TaskName "tsusage-sync" -Action $action -Trigger $trigge
 
 ---
 
-## 六、配置额外扫描目录（Cindy / 自定义 Agent 隔离目录 & Magpie ACP 去重）
+## 六、配置额外扫描目录（Cindy / 自定义 Agent 隔离目录）
 
-当本机使用了 **Cindy**（或类似把 `pi` / `codex` 会话存放在独立目录的客户端/Bot），以及使用 **Magpie 本地 ACP 网关**（如 `agy-cli` 拉起本地 `agy` / `antigravity-cli`）时，推荐在 `tokscale` 中补充 `scanner.extraScanPaths` 以获得原生解析速度与最完整的模型定价目录。
+当本机使用了 **Cindy**（或类似把 `pi` / `codex` 会话存放在独立目录的客户端/Bot）时，推荐在 `tokscale` 中补充 `scanner.extraScanPaths` 以获得原生解析速度与最完整的模型定价目录。
 
 ### 1. 在 `tokscale` 中配置 `scanner.extraScanPaths`
 
@@ -248,11 +248,10 @@ Register-ScheduledTask -TaskName "tsusage-sync" -Action $action -Trigger $trigge
 > 3. **去重联动**：`tsdaily.mjs` 会自动读取 `tokscale` 的 `settings.json`，已被 `extraScanPaths` 接管的目录不会在脚本内重复解析；若某台设备尚未配 `extraScanPaths`，脚本仍会自动发现 Cindy 的 `pi-agent-home` / `codex-home` 并归入 `pi` / `codex`，保证多端统计口径一致。
 > 4. **验证生效**：修改保存后执行 `tokscale clients`，若 `Pi` 与 `Codex CLI` 下出现 `extra (settings): ... ✓` 且消息数大于 0，即表示配置成功。
 
-### 2. Magpie 本地 ACP 去重与统计口径说明
+### 2. 统计口径说明
 
-- **底层真实 Agent 归属（默认 `CINDY_MODE=agent`）**：Cindy 启动的 `pi` / `claude` / `codex` 统一归入各自对应的真实 Agent，不再额外单独列出 `cindy` 造成同一会话跨层重叠。若希望将 Cindy 发起的会话单独归类到 `cindy`，可设置环境变量 `CINDY_MODE=cindy`（或 `CINDY_MODE=off` 完全关闭 Cindy 读取）。
-- **Magpie ACP 核销**：当上层 Agent（如 `pi`、`claude`）通过本机 Magpie 网关调用 `agy-cli/...`（本地 ACP 拉起 `agy`）时，`tsdaily.mjs` 会自动读取 Magpie 日志（默认 `~/.config/magpie/usage.jsonl`，可用 `MAGPIE_DIR` 覆盖），从 `antigravity-cli` 中精准扣除已被上层统计的代理请求，同时完整保留终端直接运行 `agy` 产生的会话（日志中 `agent` 为 `agy` 或直连写入的会话）。
-- **升级覆盖历史数据**：首次启用本机制或调整 `extraScanPaths` 后，若云端 Hub 此前已上报过重复数据，建议执行一次全量窗口重写：
+- **不统计 Cindy（完全移除 Cindy 数据库读取）**：Cindy 仅作为外层编排壳，其拉起的任务最终都对应具体的底层 Harness Agent（如 `pi`、`claude`、`codex`、`antigravity-cli`）。`tsdaily.mjs` 不再读取 Cindy SQLite 数据库，也不再输出 `cindy` 客户端条目；未在 `extraScanPaths` 配置的隔离 `pi-agent-home` / `codex-home` 目录仍会自动兜底归入 `pi` / `codex`。
+- **升级覆盖历史数据**：调整 `extraScanPaths` 或升级客户端脚本后，若云端 Hub 此前已上报过重复数据，建议执行一次全量窗口重写：
   ```bash
   tsusage 14d --sync --replace-all   # 或 tsusage year --sync --replace-all
   ```

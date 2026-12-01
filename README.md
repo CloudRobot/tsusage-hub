@@ -9,7 +9,7 @@
 
 - **纯客户端统一时区（默认东八区 `Asia/Shanghai` / `UTC+8`）**：
   - 各台电脑在本地仅**读取**系统时区与 `tokscale` 桶时区，**绝不修改系统环境变量或外部工具配置**；
-  - 客户端先将所有数据源（`tokscale`、Codex / `chatgpt-work`、Trae、Cindy）统一对齐至东八区，再执行统计、本地展示与云端上报；
+  - 客户端先将所有数据源（`tokscale`、Codex / `chatgpt-work`、Trae）统一对齐至东八区，再执行统计、本地展示与云端上报；
   - 跨时区设备自动结合 `tokscale hourly` 按小时重归日界线（并保证整数 Token 总量守恒）；云端 Hub 不做任何时区换算，仅负责存储与展示。
 - **四维周期统计 + 堆叠趋势图**：
   - 支持 **按日**、**按周（自然周）**、**按月（自然月）**、**按年（全年）** 四维自由切换；
@@ -130,7 +130,7 @@ docker compose pull && docker compose up -d
 
 ## 三、客户端快速配置（各台电脑）
 
-> 详细跨平台安装步骤（macOS / Linux / Windows、定时同步配置，以及 Cindy / 自定义隔离目录在 `tokscale` 中配置 `extraScanPaths` 与 Magpie ACP 去重说明）请查看 [client/README.md](client/README.md)。
+> 详细跨平台安装步骤（macOS / Linux / Windows、定时同步配置，以及 Cindy / 自定义隔离目录在 `tokscale` 中配置 `extraScanPaths` 的说明）请查看 [client/README.md](client/README.md)。
 
 ### 1. 修改脚本顶部配置区（无需系统环境变量）
 将 `client/tsdaily.mjs`（及入口文件 `tsusage` / `tsusage.cmd`）复制到目标电脑后，直接编辑 `tsdaily.mjs` 顶部的配置常量即可：

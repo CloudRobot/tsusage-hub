@@ -260,22 +260,14 @@ Trae (offline) options:
   TRAE_CLIENT_LABEL App label for Trae rows (default: trae-solo)
   TRAE_NO_COST=1   Zero out Trae cost (no built-in price table applied)
 
-Cindy (offline) options:
-  CINDY_MODE       'agent' (default: attribute to pi/claude/codex, best with tokscale extraScanPaths),
-                   'cindy' (attribute Cindy-owned sessions to 'cindy'), or 'off' (skip Cindy dirs/DB)
-  CINDY_DB_PATH    Path to Cindy's cindy-*.db (default: auto-detect in %APPDATA%/CindyGlobal)
-  CINDY_DIR        Override CindyGlobal directory (also used for pi-agent-home / codex-home)
-  CINDY_CLIENT_LABEL App label when CINDY_MODE=cindy or non-CLI fallback (default: cindy)
-  CINDY_NO_COST=1  Zero out estimated Cindy cost when cost_amount is 0
-  CLAUDE_CONFIG_DIR Override Claude Code config dir (default: ~/.claude)
-  MAGPIE_DIR       Override Magpie config dir for ACP deduplication (default: ~/.config/magpie)
-  TSDAILY_NO_DEDUP=1 Disable Cindy session / Magpie ACP deduplication (debug)
+Isolated harness dirs:
+  CINDY_DIR        Override CindyGlobal directory for uncovered pi-agent-home / codex-home fallback
 
 ChatGPT Work (offline) options:
   NO_CHATGPT_WORK=1  Keep 'codex' label (do not rename to chatgpt-work)
   CHATGPT_WORK_LABEL App label for ChatGPT Work rows (default: chatgpt-work)
 
-Live model prices (models.dev, used by Trae/Cindy fallback estimates):
+Live model prices (models.dev, used by offline/fallback estimates):
   TSDAILY_NO_LIVE_PRICES=1  Disable fetching; use only the built-in price table
   TSDAILY_PRICE_URL     Override price source (default: https://models.dev/api.json)
   TSDAILY_PRICE_TTL_MS  Cache TTL in ms (default: 86400000 = 24h)
@@ -431,7 +423,7 @@ const TRAE_PRICES = {
   'glm-5': [0.6, 1.8, 0.15],
   'doubao': [0.8, 2.0, 0.20],
   'seed': [0.8, 2.0, 0.20],
-  // Gemini (shared with the Cindy offline reader fallback)
+  // Gemini (shared with fallback price estimates)
   'gemini-3.8-flash': [0.75, 3.75, 0.075],
   'gemini-3.7-flash': [0.75, 3.75, 0.075],
 };
@@ -709,7 +701,7 @@ function resolveCodexSessionOriginator(sessionId, homeDir = getHomeOverride()) {
 }
 
 // ============================================================================
-// Cindy & Magpie offline readers + session-priority deduplication
+// Isolated harness agent dirs (uncovered pi/codex) & tokscale settings helpers
 // ============================================================================
 
 function getHomeOverride() {
@@ -738,54 +730,12 @@ function uniqueExistingDirs(candidates) {
 
 function resolveCindyDirs(homeDir = getHomeOverride()) {
   if (process.env.CINDY_DIR) return uniqueExistingDirs([process.env.CINDY_DIR]);
-  if (process.env.CINDY_DB_PATH) return uniqueExistingDirs([path.dirname(process.env.CINDY_DB_PATH)]);
   const candidates = [];
   if (process.env.APPDATA) candidates.push(path.join(process.env.APPDATA, 'CindyGlobal'));
   if (process.platform === 'darwin') {
     candidates.push(path.join(homeDir, 'Library', 'Application Support', 'CindyGlobal'));
   }
   candidates.push(path.join(homeDir, '.config', 'CindyGlobal'));
-  return uniqueExistingDirs(candidates);
-}
-
-function resolveCindySources(homeDir = getHomeOverride()) {
-  const customPath = process.env.CINDY_DB_PATH;
-  if (customPath && fs.existsSync(customPath)) {
-    return [customPath];
-  }
-
-  const out = [];
-  const seen = new Set();
-  for (const cindyDir of resolveCindyDirs(homeDir)) {
-    try {
-      const files = fs.readdirSync(cindyDir);
-      for (const f of files) {
-        if (!f.startsWith('cindy-') || !f.endsWith('.db') || f.includes('.bak') || f.includes('.lock')) continue;
-        const full = path.join(cindyDir, f);
-        if (!seen.has(full)) {
-          seen.add(full);
-          out.push(full);
-        }
-      }
-    } catch {
-      /* ignore unreadable dir */
-    }
-  }
-  return out;
-}
-
-function resolveClaudeDirs(homeDir = getHomeOverride()) {
-  return uniqueExistingDirs([process.env.CLAUDE_CONFIG_DIR, path.join(homeDir, '.claude')]);
-}
-
-function resolveMagpieDirs(homeDir = getHomeOverride()) {
-  if (process.env.MAGPIE_DIR) return uniqueExistingDirs([process.env.MAGPIE_DIR]);
-  const candidates = [];
-  if (process.env.APPDATA) candidates.push(path.join(process.env.APPDATA, 'magpie'));
-  if (process.platform === 'darwin') {
-    candidates.push(path.join(homeDir, 'Library', 'Application Support', 'magpie'));
-  }
-  candidates.push(path.join(homeDir, '.config', 'magpie'));
   return uniqueExistingDirs(candidates);
 }
 
@@ -898,22 +848,12 @@ function walkFiles(dir, ext = '.jsonl', minMtimeMs = 0) {
   return out;
 }
 
-function sameRealPath(a, b) {
-  if (!a || !b || !fs.existsSync(a) || !fs.existsSync(b)) return false;
-  try {
-    return fs.realpathSync(a) === fs.realpathSync(b);
-  } catch {
-    return path.resolve(a) === path.resolve(b);
-  }
-}
-
-function cleanCindyModel(model) {
+function cleanModelName(model) {
   if (!model) return 'unknown';
   return model.split('#')[0].trim();
 }
 
-function estimateCindyFallbackCost(model, input, output, reasoning, cr, cw) {
-  if (process.env.CINDY_NO_COST) return 0;
+function estimateFallbackCost(model, input, output, reasoning, cr, cw) {
   return estimateTraeCost(model, {
     prompt_tokens: input,
     completion_tokens: (output || 0) + (reasoning || 0),
@@ -922,49 +862,9 @@ function estimateCindyFallbackCost(model, input, output, reasoning, cr, cw) {
   });
 }
 
-// Read session ownership sets from Cindy SQLite databases so Cindy-spawned sessions
-// (claude-code / codex / pi) are attributed to Cindy with highest priority.
-function readCindyMeta(dbPaths) {
-  const claudeSessionIds = new Set();
-  const codexSessionIds = new Set();
-  const piSessionIds = new Set();
-
-  for (const dbPath of dbPaths) {
-    let db;
-    try {
-      db = new DatabaseSync(dbPath, { readOnly: true });
-      const rows = db.prepare('SELECT id, agent_kind, sdk_session_id FROM sessions').all();
-      for (const r of rows) {
-        const kind = String(r.agent_kind || '').toLowerCase();
-        const sid = String(r.sdk_session_id || '').trim();
-        if (!sid) continue;
-        if (kind === 'cc' || kind === 'claude-code') {
-          claudeSessionIds.add(sid);
-        } else if (kind === 'codex') {
-          codexSessionIds.add(sid);
-        } else if (kind === 'pi') {
-          const base = path.basename(sid, '.jsonl');
-          const m = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(base);
-          piSessionIds.add(m ? m[1] : base);
-        }
-      }
-    } catch (e) {
-      if (process.env.TSDAILY_DEBUG) console.error(`[tsdaily] Read Cindy sessions meta skipped (${dbPath}):`, e.message);
-    } finally {
-      if (db) {
-        try { db.close(); } catch { /* ignore */ }
-      }
-    }
-  }
-
-  return { claudeSessionIds, codexSessionIds, piSessionIds };
-}
-
-function parseCindyPiJsonlLines(lines, range, clientLabel = 'cindy', sourceTz = SYSTEM_TZ) {
+function parsePiJsonlLines(lines, range) {
   const [start, end] = range;
   const cells = [];
-  const coveredLocalPairs = new Set();
-  let sessionId = '';
 
   for (const line of lines) {
     if (!line || !line.trim()) continue;
@@ -974,20 +874,13 @@ function parseCindyPiJsonlLines(lines, range, clientLabel = 'cindy', sourceTz = 
     } catch {
       continue;
     }
-    if (o.type === 'session' && o.id) {
-      sessionId = String(o.id);
-      continue;
-    }
     const u = o.message?.usage;
     const rawModel = o.message?.model;
     if (!u || !rawModel || rawModel === '<synthetic>') continue;
     const ms = Date.parse(o.timestamp || '');
     if (!Number.isFinite(ms)) continue;
 
-    const model = cleanCindyModel(rawModel);
-    const localDate = isoDateIn(ms, sourceTz);
-    coveredLocalPairs.add(`${localDate}|pi|${model}`);
-
+    const model = cleanModelName(rawModel);
     const date = targetIso(ms);
     if (date < start || date > end) continue;
 
@@ -1010,11 +903,11 @@ function parseCindyPiJsonlLines(lines, range, clientLabel = 'cindy', sourceTz = 
     if (!total) continue;
 
     const explicitCost = Number(u.cost?.total) || 0;
-    const cost = explicitCost > 0 ? explicitCost : estimateCindyFallbackCost(model, input, output, reasoning, cr, cw);
+    const cost = explicitCost > 0 ? explicitCost : estimateFallbackCost(model, input, output, reasoning, cr, cw);
 
     cells.push({
       date,
-      client: clientLabel,
+      client: 'pi',
       model,
       input,
       output,
@@ -1026,24 +919,17 @@ function parseCindyPiJsonlLines(lines, range, clientLabel = 'cindy', sourceTz = 
     });
   }
 
-  return { cells, coveredLocalPairs, sessionId };
+  return cells;
 }
 
-function readCindyPiSessions(cindyDirs, range, clientLabel = 'cindy', sourceTz = SYSTEM_TZ, skipDirs = []) {
+function readUncoveredPiSessions(baseDirs, range, skipDirs = []) {
   const minMtime = zonedToUtcMs(range[0], 0, 0, TARGET_TZ) - 3600_000;
   const cells = [];
-  const coveredLocalPairs = new Set();
-  const piDirs = [];
-  const skippedDirs = [];
 
-  for (const dir of cindyDirs) {
+  for (const dir of baseDirs) {
     const sessDir = path.join(dir, 'pi-agent-home', 'sessions');
     if (!fs.existsSync(sessDir)) continue;
-    piDirs.push(sessDir);
-    if (skipDirs.length && isDirCoveredByTokscale(sessDir, skipDirs)) {
-      skippedDirs.push(sessDir);
-      continue;
-    }
+    if (skipDirs.length && isDirCoveredByTokscale(sessDir, skipDirs)) continue;
     for (const file of walkFiles(sessDir, '.jsonl', minMtime)) {
       let raw;
       try {
@@ -1051,20 +937,16 @@ function readCindyPiSessions(cindyDirs, range, clientLabel = 'cindy', sourceTz =
       } catch {
         continue;
       }
-      const parsed = parseCindyPiJsonlLines(raw.split('\n'), range, clientLabel, sourceTz);
-      cells.push(...parsed.cells);
-      for (const k of parsed.coveredLocalPairs) coveredLocalPairs.add(k);
+      cells.push(...parsePiJsonlLines(raw.split('\n'), range));
     }
   }
 
-  return { cells, coveredLocalPairs, piDirs, skippedDirs };
+  return cells;
 }
 
-function parseCindyCodexJsonlLines(lines, range, clientLabel = 'cindy', sourceTz = SYSTEM_TZ) {
+function parseCodexJsonlLines(lines, range) {
   const [start, end] = range;
   const cells = [];
-  const coveredLocalPairs = new Set();
-  let sessionId = '';
   let currentModel = '';
   let prevTotKey = '';
 
@@ -1076,12 +958,8 @@ function parseCindyCodexJsonlLines(lines, range, clientLabel = 'cindy', sourceTz
     } catch {
       continue;
     }
-    if (o.type === 'session_meta' && o.payload?.id) {
-      sessionId = String(o.payload.id);
-      continue;
-    }
     if (o.type === 'turn_context' && o.payload?.model) {
-      currentModel = cleanCindyModel(o.payload.model);
+      currentModel = cleanModelName(o.payload.model);
       continue;
     }
     if (o.type !== 'event_msg' || o.payload?.type !== 'token_count' || !o.payload?.info?.last_token_usage) {
@@ -1098,9 +976,6 @@ function parseCindyCodexJsonlLines(lines, range, clientLabel = 'cindy', sourceTz
     const ms = Date.parse(o.timestamp || '');
     if (!Number.isFinite(ms)) continue;
     const model = currentModel || 'unknown';
-    const localDate = isoDateIn(ms, sourceTz);
-    coveredLocalPairs.add(`${localDate}|codex|${model}`);
-
     const date = targetIso(ms);
     if (date < start || date > end) continue;
 
@@ -1127,38 +1002,31 @@ function parseCindyCodexJsonlLines(lines, range, clientLabel = 'cindy', sourceTz
 
     cells.push({
       date,
-      client: clientLabel,
+      client: 'codex',
       model,
       input,
       output,
       cr,
       cw,
       total,
-      cost: estimateCindyFallbackCost(model, input, output, reasoning, cr, cw),
+      cost: estimateFallbackCost(model, input, output, reasoning, cr, cw),
       last_active_at: targetTimestamp(ms),
     });
   }
 
-  return { cells, coveredLocalPairs, sessionId };
+  return cells;
 }
 
-function readCindyCodexSessions(cindyDirs, range, clientLabel = 'cindy', sourceTz = SYSTEM_TZ, skipDirs = []) {
+function readUncoveredCodexSessions(baseDirs, range, skipDirs = []) {
   const minMtime = zonedToUtcMs(range[0], 0, 0, TARGET_TZ) - 3600_000;
   const cells = [];
-  const coveredLocalPairs = new Set();
-  const codexDirs = [];
-  const skippedDirs = [];
   const seenFiles = new Set();
 
-  for (const dir of cindyDirs) {
+  for (const dir of baseDirs) {
     for (const sub of ['sessions', 'archived_sessions']) {
       const sessDir = path.join(dir, 'codex-home', sub);
       if (!fs.existsSync(sessDir)) continue;
-      codexDirs.push(sessDir);
-      if (skipDirs.length && isDirCoveredByTokscale(sessDir, skipDirs)) {
-        skippedDirs.push(sessDir);
-        continue;
-      }
+      if (skipDirs.length && isDirCoveredByTokscale(sessDir, skipDirs)) continue;
       for (const file of walkFiles(sessDir, '.jsonl', minMtime)) {
         if (seenFiles.has(file)) continue;
         seenFiles.add(file);
@@ -1168,329 +1036,12 @@ function readCindyCodexSessions(cindyDirs, range, clientLabel = 'cindy', sourceT
         } catch {
           continue;
         }
-        const parsed = parseCindyCodexJsonlLines(raw.split('\n'), range, clientLabel, sourceTz);
-        cells.push(...parsed.cells);
-        for (const k of parsed.coveredLocalPairs) coveredLocalPairs.add(k);
+        cells.push(...parseCodexJsonlLines(raw.split('\n'), range));
       }
     }
   }
 
-  return { cells, coveredLocalPairs, codexDirs, skippedDirs };
-}
-
-function parseClaudeSessionJsonlLines(lines, range, sourceTz = SYSTEM_TZ) {
-  const [start, end] = range;
-  const dedup = new Map();
-  const sessionIds = new Set();
-  let rowIdx = 0;
-
-  for (const line of lines) {
-    if (!line || !line.trim()) continue;
-    let o;
-    try {
-      o = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (o.sessionId) sessionIds.add(String(o.sessionId));
-    const u = o.message?.usage;
-    const rawModel = o.message?.model;
-    if (!u || !rawModel || rawModel === '<synthetic>') continue;
-    const key = o.message?.id
-      ? o.requestId
-        ? `${o.message.id}:${o.requestId}`
-        : String(o.message.id)
-      : o.requestId
-        ? String(o.requestId)
-        : `row:${rowIdx++}`;
-    dedup.set(key, { o, u, rawModel });
-  }
-
-  const cells = [];
-  const coveredLocalPairs = new Set();
-  for (const { o, u, rawModel } of dedup.values()) {
-    const ms = Date.parse(o.timestamp || '');
-    if (!Number.isFinite(ms)) continue;
-
-    const model = cleanCindyModel(rawModel);
-    const localDate = isoDateIn(ms, sourceTz);
-    coveredLocalPairs.add(`${localDate}|claude-code|${model}`);
-
-    const date = targetIso(ms);
-    if (date < start || date > end) continue;
-
-    const input = Number(u.input_tokens) || 0;
-    const output = Number(u.output_tokens) || 0;
-    const cr = Number(u.cache_read_input_tokens) || 0;
-    const cw = Number(u.cache_creation_input_tokens) || 0;
-    const total = input + output + cr + cw;
-    if (!total) continue;
-
-    cells.push({
-      date,
-      client: 'claude',
-      model,
-      input,
-      output,
-      cr,
-      cw,
-      total,
-      cost: 0,
-      last_active_at: targetTimestamp(ms),
-    });
-  }
-
-  return { cells, coveredLocalPairs, sessionIds };
-}
-
-function readCindyClaudeSessions(claudeSessionIds, range, homeDir = getHomeOverride(), sourceTz = SYSTEM_TZ) {
-  const cells = [];
-  const coveredLocalPairs = new Set();
-  if (!claudeSessionIds || claudeSessionIds.size === 0) return { cells, coveredLocalPairs };
-
-  const minMtime = zonedToUtcMs(range[0], 0, 0, TARGET_TZ) - 3600_000;
-  const seenFiles = new Set();
-
-  for (const claudeDir of resolveClaudeDirs(homeDir)) {
-    const projectsDir = path.join(claudeDir, 'projects');
-    if (!fs.existsSync(projectsDir)) continue;
-    for (const file of walkFiles(projectsDir, '.jsonl', minMtime)) {
-      const baseId = path.basename(file, '.jsonl');
-      const relParts = path.relative(projectsDir, file).split(path.sep);
-      const matchesByPath = claudeSessionIds.has(baseId) || relParts.some((seg) => claudeSessionIds.has(seg));
-      if (!matchesByPath) continue;
-
-      let real = file;
-      try {
-        real = fs.realpathSync(file);
-      } catch {
-        /* ignore */
-      }
-      if (seenFiles.has(real)) continue;
-      seenFiles.add(real);
-
-      let raw;
-      try {
-        raw = fs.readFileSync(file, 'utf8');
-      } catch {
-        continue;
-      }
-      const parsed = parseClaudeSessionJsonlLines(raw.split('\n'), range, sourceTz);
-      cells.push(...parsed.cells);
-      for (const k of parsed.coveredLocalPairs) coveredLocalPairs.add(k);
-    }
-  }
-
-  return { cells, coveredLocalPairs };
-}
-
-const MAGPIE_ACP_PROVIDER_TO_CLIENT = {
-  'agy-cli': 'antigravity-cli',
-};
-
-function parseMagpieUsageLines(lines, range) {
-  const [start, end] = range;
-  const deductions = new Map();
-
-  for (const line of lines) {
-    if (!line || !line.trim()) continue;
-    let o;
-    try {
-      o = JSON.parse(line);
-    } catch {
-      continue;
-    }
-
-    let provider = String(o.provider || '').trim();
-    if (!provider && typeof o.req === 'string' && o.req.includes('/')) {
-      provider = o.req.split('/')[0].trim();
-    }
-    const targetClient = MAGPIE_ACP_PROVIDER_TO_CLIENT[provider];
-    if (!targetClient) continue;
-
-    // Direct CLI calls (agent: "agy" / "antigravity-cli") only exist in antigravity-cli,
-    // so they are NOT duplicated by any upper-layer client and must NOT be deducted.
-    const agent = String(o.agent || '').trim().toLowerCase();
-    if (agent === 'agy' || agent === 'antigravity-cli') continue;
-
-    const ms = Date.parse(o.t || '');
-    if (!Number.isFinite(ms)) continue;
-    const date = targetIso(ms);
-    if (date < start || date > end) continue;
-
-    const model = cleanCindyModel(o.served || o.model || '');
-    if (!model || model === 'unknown') continue;
-
-    const input = Number(o.in) || 0;
-    const cr = Number(o.cache_read) || 0;
-    const cw = Number(o.cache_write) || 0;
-    const rawOut = Number(o.out) || 0;
-    const rawReas = Number(o.reasoning) || 0;
-    const textOut = rawReas > 0 && rawReas <= rawOut ? rawOut - rawReas : rawOut;
-    const total = rawReas > rawOut ? input + rawOut + rawReas + cr + cw : input + rawOut + cr + cw;
-    if (!total) continue;
-
-    const key = `${date}${SEP}${targetClient}${SEP}${model}`;
-    const cur =
-      deductions.get(key) || { date, client: targetClient, model, input: 0, output: 0, cr: 0, cw: 0, total: 0 };
-    cur.input += input;
-    cur.output += textOut;
-    cur.cr += cr;
-    cur.cw += cw;
-    cur.total += total;
-    deductions.set(key, cur);
-  }
-
-  return deductions;
-}
-
-function readMagpieAcpDeductions(range, homeDir = getHomeOverride()) {
-  const deductions = new Map();
-  let found = false;
-
-  for (const magpieDir of resolveMagpieDirs(homeDir)) {
-    const usageFile = path.join(magpieDir, 'usage.jsonl');
-    if (!fs.existsSync(usageFile)) continue;
-    found = true;
-    let raw;
-    try {
-      raw = fs.readFileSync(usageFile, 'utf8');
-    } catch {
-      continue;
-    }
-    const parsed = parseMagpieUsageLines(raw.split('\n'), range);
-    for (const [k, v] of parsed) {
-      const cur = deductions.get(k) || { ...v, input: 0, output: 0, cr: 0, cw: 0, total: 0 };
-      cur.input += v.input;
-      cur.output += v.output;
-      cur.cr += v.cr;
-      cur.cw += v.cw;
-      cur.total += v.total;
-      deductions.set(k, cur);
-    }
-  }
-
-  return { found, deductions };
-}
-
-// Deduct Magpie-proxied ACP consumption from downstream local ACP CLI cells (e.g. antigravity-cli)
-// while keeping direct CLI usage intact. Falls back to upper-layer prefix matching when usage.jsonl is absent.
-function applyMagpieAcpDeductions(rawCells, magpieResult) {
-  let deductions = magpieResult?.found ? magpieResult.deductions : null;
-
-  if (!deductions) {
-    deductions = new Map();
-    for (const cell of rawCells.values()) {
-      for (const [prefix, targetClient] of Object.entries(MAGPIE_ACP_PROVIDER_TO_CLIENT)) {
-        if (cell.client === targetClient) continue;
-        const pfx = prefix + '/';
-        if (!cell.model.startsWith(pfx)) continue;
-        const model = cell.model.slice(pfx.length);
-        if (!model) continue;
-        const key = `${cell.date}${SEP}${targetClient}${SEP}${model}`;
-        const cur =
-          deductions.get(key) || { date: cell.date, client: targetClient, model, input: 0, output: 0, cr: 0, cw: 0, total: 0 };
-        cur.input += cell.input || 0;
-        cur.output += cell.output || 0;
-        cur.cr += cell.cr || 0;
-        cur.cw += cell.cw || 0;
-        cur.total += cell.total || 0;
-        deductions.set(key, cur);
-      }
-    }
-  }
-
-  for (const [key, ded] of deductions) {
-    const cell = rawCells.get(key);
-    if (!cell) continue;
-    const origTotal = cell.total || 0;
-    const origCost = cell.cost || 0;
-    cell.input = Math.max(0, (cell.input || 0) - ded.input);
-    cell.output = Math.max(0, (cell.output || 0) - ded.output);
-    cell.cr = Math.max(0, (cell.cr || 0) - ded.cr);
-    cell.cw = Math.max(0, (cell.cw || 0) - ded.cw);
-    cell.total = Math.max(0, origTotal - ded.total);
-    cell.cost = origTotal > 0 && cell.total > 0 ? origCost * (cell.total / origTotal) : 0;
-    if (cell.total <= 0 || isEmptyCell(cell)) {
-      rawCells.delete(key);
-    }
-  }
-}
-
-// Cindy aggregates per *local* day (no per-message timestamps), so each local day is spread across the
-// UTC+8 days it overlaps by elapsed time (exact when this machine already runs on UTC+8).
-function readCindyUsage(range, clientFilter, sourceTz = SYSTEM_TZ, options = {}) {
-  const clientLabel = options.clientLabel || process.env.CINDY_CLIENT_LABEL || 'cindy';
-  if (clientFilter && !clientFilter.includes(clientLabel) && !clientFilter.includes('cindy')) {
-    return [];
-  }
-
-  const dbPaths = options.dbPaths || resolveCindySources();
-  if (!dbPaths.length) return [];
-
-  const skipLocalPairs = options.skipLocalPairs || null;
-  const skipAgentKinds = options.skipAgentKinds || null;
-  const [start, end] = range;
-  const localStart = isZoneAlignedToTarget(sourceTz, start, end) ? start : addDays(start, -1);
-  const localEnd = isZoneAlignedToTarget(sourceTz, start, end) ? end : addDays(end, 1);
-  const out = [];
-
-  for (const dbPath of dbPaths) {
-    let db;
-    try {
-      db = new DatabaseSync(dbPath, { readOnly: true });
-      const stmt = db.prepare(`
-        SELECT day, agent_kind, model, input_tokens, output_tokens, cache_read_tokens, cache_create_tokens, cost_amount, updated_at
-        FROM daily_model_usage
-        WHERE day >= ? AND day <= ?
-      `);
-      const rows = stmt.all(localStart, localEnd);
-
-      for (const r of rows) {
-        if (!ISO_DATE_RE.test(String(r.day || ''))) continue;
-        const kindRaw = String(r.agent_kind || '').toLowerCase();
-        const kindNorm = kindRaw === 'cc' ? 'claude-code' : kindRaw;
-        if (skipAgentKinds && skipAgentKinds.has(kindNorm)) continue;
-
-        const model = cleanCindyModel(r.model);
-        if (skipLocalPairs && skipLocalPairs.has(`${r.day}|${kindNorm}|${model}`)) continue;
-
-        const input = r.input_tokens || 0;
-        const output = r.output_tokens || 0;
-        const cr = r.cache_read_tokens || 0;
-        const cw = r.cache_create_tokens || 0;
-        const total = input + output + cr + cw;
-        if (!total) continue;
-
-        let cost = Number(r.cost_amount) || 0;
-
-        if (cost === 0 && typeof estimateTraeCost === 'function' && !process.env.CINDY_NO_COST) {
-          cost = estimateCindyFallbackCost(model, input, output, 0, cr, cw);
-        }
-
-        let updatedTs = '';
-        const rawUpd = Number(r.updated_at);
-        if (Number.isFinite(rawUpd) && rawUpd > 0) {
-          const ms = rawUpd > 1e12 ? rawUpd : rawUpd * 1000;
-          updatedTs = targetTimestamp(ms);
-        }
-
-        const cell = { client: clientLabel, model, input, output, cr, cw, total, cost, last_active_at: updatedTs };
-        for (const part of splitCellByDates(cell, spreadLocalDay(r.day, sourceTz))) {
-          if (part.date < start || part.date > end) continue;
-          out.push(part);
-        }
-      }
-    } catch (e) {
-      if (process.env.TSDAILY_DEBUG) console.error(`[tsdaily] Read Cindy DB error (${dbPath}):`, e.message);
-    } finally {
-      if (db) {
-        try { db.close(); } catch { /* ignore */ }
-      }
-    }
-  }
-
-  return out;
+  return cells;
 }
 
 // ============================================================================
@@ -1750,7 +1301,7 @@ async function runReport() {
   const nf = new Intl.NumberFormat('en-US');
   const usd = (n) => '$' + n.toFixed(4);
 
-  // ---------- Step 3: aggregate (UTC+8 date) x (client, model) with session-priority dedup ----------
+  // ---------- Step 3: aggregate (UTC+8 date) x (client, model) ----------
   const rawCells = new Map(); // `${date}${SEP}${client}${SEP}${model}` -> cell
   const addRawCell = (r) => {
     if (r.date < rangeStart || r.date > rangeEnd || isEmptyCell(r)) return;
@@ -1831,190 +1382,41 @@ async function runReport() {
     if (process.env.TSDAILY_DEBUG) console.error('[tsdaily] Trae merge skipped: ' + e.message);
   }
 
-  // ---------- merge Cindy ----------
-  // Default CINDY_MODE='agent': attribute usage to the real underlying agents ('pi'/'claude'/'codex').
-  // Directories already covered by tokscale scanner.extraScanPaths are skipped so tokscale stays authoritative;
-  // uncovered pi-agent-home / codex-home dirs (e.g. on unconfigured devices) are still parsed under 'pi'/'codex'.
-  // Optional CINDY_MODE='cindy': claim Cindy-owned sessions under 'cindy'; 'off': skip Cindy entirely.
-  let cindyMerged = false;
-  let cindySpreadUsed = false;
+  // ---------- merge uncovered isolated harness agent dirs (pi-agent-home / codex-home) ----------
+  // Cindy DB is never read and 'cindy' is never emitted: every workload maps to its underlying
+  // harness agent (pi, codex, claude, antigravity-cli, ...). Directories already covered by
+  // tokscale scanner.extraScanPaths are skipped so tokscale stays authoritative.
   const homeDir = getHomeOverride();
-  const cindyLabel = process.env.CINDY_CLIENT_LABEL || 'cindy';
-  const cindyModeRaw = (process.env.CINDY_MODE || 'agent').trim().toLowerCase();
-  const cindyMode = cindyModeRaw === 'cindy' || cindyModeRaw === 'off' ? cindyModeRaw : 'agent';
-  const noDedup = Boolean(process.env.TSDAILY_NO_DEDUP);
 
-  const transferFromTokscale = (sourceClient, rows) => {
-    for (const r of rows) {
-      const srcKey = `${r.date}${SEP}${sourceClient}${SEP}${r.model}`;
-      const existing = rawCells.get(srcKey);
-      let cost = r.cost;
-      if (existing && existing.total > 0) {
-        cost = existing.cost * Math.min(1, r.total / existing.total);
-        existing.input = Math.max(0, existing.input - r.input);
-        existing.output = Math.max(0, existing.output - r.output);
-        existing.cr = Math.max(0, existing.cr - r.cr);
-        existing.cw = Math.max(0, existing.cw - r.cw);
-        existing.total = Math.max(0, existing.total - r.total);
-        existing.cost = Math.max(0, existing.cost - cost);
-        if (existing.total <= 0 || isEmptyCell(existing)) rawCells.delete(srcKey);
-      }
-      addRawCell({ ...r, client: cindyLabel, cost });
-      cindyMerged = true;
-    }
-  };
-
-  if (cindyMode !== 'off') {
-    try {
-      const cindyDirs = resolveCindyDirs(homeDir);
-      const cindyDbs = resolveCindySources(homeDir);
+  try {
+    const isolatedDirs = resolveCindyDirs(homeDir);
+    if (isolatedDirs.length) {
       const extraScanPaths = readTokscaleExtraScanPaths(homeDir);
-
-      if (noDedup) {
-        const fallbackRows = readCindyUsage([rangeStart, rangeEnd], null, SYSTEM_TZ, {
-          dbPaths: cindyDbs,
-          clientLabel: cindyLabel,
-        });
-        for (const r of fallbackRows) {
-          addRawCell(r);
-          cindyMerged = true;
-          if (tzOffsetMin(nowMs, SYSTEM_TZ) !== tzOffsetMin(nowMs, TARGET_TZ)) cindySpreadUsed = true;
-        }
-      } else if (cindyDirs.length || cindyDbs.length) {
-        const cindyMeta = readCindyMeta(cindyDbs);
-        const skipLocalPairs = new Set();
-        const skipAgentKinds = new Set();
-
+      if (passesFilter('pi')) {
         const tokscalePiCovered = [path.join(homeDir, '.pi', 'agent', 'sessions'), ...(extraScanPaths.pi || [])];
-        const tokscaleCodexCovered = [path.join(homeDir, '.codex', 'sessions'), ...(extraScanPaths.codex || [])];
-
-        if (cindyMode === 'agent') {
-          // 1) pi-agent-home: skip dirs already scanned by tokscale extraScanPaths; otherwise emit under 'pi'
-          const piRes = readCindyPiSessions(cindyDirs, [rangeStart, rangeEnd], 'pi', SYSTEM_TZ, tokscalePiCovered);
-          for (const r of piRes.cells) addRawCell(r);
-          skipAgentKinds.add('pi');
-
-          // 2) codex-home: skip dirs already scanned by tokscale extraScanPaths; otherwise emit under 'codex'
-          const codexRes = readCindyCodexSessions(cindyDirs, [rangeStart, rangeEnd], 'codex', SYSTEM_TZ, tokscaleCodexCovered);
-          for (const r of codexRes.cells) addRawCell(r);
-          skipAgentKinds.add('codex');
-
-          // 3) claude-code: ~/.claude/projects is always scanned natively by tokscale under 'claude'
-          skipAgentKinds.add('claude-code');
-
-          // 4) Fallback only for non-(pi/codex/claude-code) agent_kind rows if Cindy ever introduces one
-          const fallbackRows = readCindyUsage([rangeStart, rangeEnd], null, SYSTEM_TZ, {
-            dbPaths: cindyDbs,
-            clientLabel: cindyLabel,
-            skipLocalPairs,
-            skipAgentKinds,
-          });
-          for (const r of fallbackRows) {
-            addRawCell(r);
-            cindyMerged = true;
-            if (tzOffsetMin(nowMs, SYSTEM_TZ) !== tzOffsetMin(nowMs, TARGET_TZ)) cindySpreadUsed = true;
-          }
-        } else {
-          // CINDY_MODE='cindy': attribute Cindy-owned pi/codex/claude sessions to 'cindy'
-          const piRes = readCindyPiSessions(cindyDirs, [rangeStart, rangeEnd], cindyLabel, SYSTEM_TZ);
-          for (const k of piRes.coveredLocalPairs) skipLocalPairs.add(k);
-          const piScannedByTokscale = piRes.piDirs.some((d) => isDirCoveredByTokscale(d, tokscalePiCovered));
-          if (!piScannedByTokscale) {
-            for (const r of piRes.cells) {
-              addRawCell(r);
-              cindyMerged = true;
-            }
-          } else {
-            transferFromTokscale('pi', piRes.cells);
-          }
-
-          const codexRes = readCindyCodexSessions(cindyDirs, [rangeStart, rangeEnd], cindyLabel, SYSTEM_TZ);
-          for (const k of codexRes.coveredLocalPairs) skipLocalPairs.add(k);
-          const codexScannedByTokscale = codexRes.codexDirs.some((d) => isDirCoveredByTokscale(d, tokscaleCodexCovered));
-          if (!codexScannedByTokscale) {
-            for (const r of codexRes.cells) {
-              addRawCell(r);
-              cindyMerged = true;
-            }
-          } else {
-            transferFromTokscale('codex', codexRes.cells);
-          }
-
-          const claudeRes = readCindyClaudeSessions(cindyMeta.claudeSessionIds, [rangeStart, rangeEnd], homeDir, SYSTEM_TZ);
-          for (const k of claudeRes.coveredLocalPairs) skipLocalPairs.add(k);
-
-          const cindyClaudeAgg = new Map();
-          for (const r of claudeRes.cells) {
-            const k = `${r.date}${SEP}${r.model}`;
-            const cur = cindyClaudeAgg.get(k) || {
-              date: r.date,
-              client: cindyLabel,
-              model: r.model,
-              input: 0,
-              output: 0,
-              cr: 0,
-              cw: 0,
-              total: 0,
-              cost: 0,
-              last_active_at: '',
-            };
-            cur.input += r.input;
-            cur.output += r.output;
-            cur.cr += r.cr;
-            cur.cw += r.cw;
-            cur.total += r.total;
-            if (r.last_active_at && (!cur.last_active_at || r.last_active_at > cur.last_active_at)) {
-              cur.last_active_at = r.last_active_at;
-            }
-            cindyClaudeAgg.set(k, cur);
-          }
-
-          const claudeRowsForTransfer = [...cindyClaudeAgg.values()].map((r) => {
-            const claudeKey = `${r.date}${SEP}claude${SEP}${r.model}`;
-            const hasTok = rawCells.has(claudeKey);
-            return hasTok
-              ? r
-              : { ...r, cost: estimateCindyFallbackCost(r.model, r.input, r.output, 0, r.cr, r.cw) };
-          });
-          transferFromTokscale('claude', claudeRowsForTransfer);
-
-          const fallbackRows = readCindyUsage([rangeStart, rangeEnd], null, SYSTEM_TZ, {
-            dbPaths: cindyDbs,
-            clientLabel: cindyLabel,
-            skipLocalPairs,
-          });
-          for (const r of fallbackRows) {
-            addRawCell(r);
-            cindyMerged = true;
-            if (tzOffsetMin(nowMs, SYSTEM_TZ) !== tzOffsetMin(nowMs, TARGET_TZ)) cindySpreadUsed = true;
-          }
+        for (const r of readUncoveredPiSessions(isolatedDirs, [rangeStart, rangeEnd], tokscalePiCovered)) {
+          addRawCell(r);
         }
       }
-    } catch (e) {
-      if (process.env.TSDAILY_DEBUG) console.error('[tsdaily] Cindy merge skipped: ' + e.message);
+      if (passesFilter('codex')) {
+        const tokscaleCodexCovered = [path.join(homeDir, '.codex', 'sessions'), ...(extraScanPaths.codex || [])];
+        for (const r of readUncoveredCodexSessions(isolatedDirs, [rangeStart, rangeEnd], tokscaleCodexCovered)) {
+          addRawCell(r);
+        }
+      }
     }
-  }
-
-  // ---------- deduplicate Magpie ACP downstream CLI usage (e.g. agy-cli -> antigravity-cli) ----------
-  if (!noDedup) {
-    try {
-      const magpieResult = readMagpieAcpDeductions([rangeStart, rangeEnd], homeDir);
-      applyMagpieAcpDeductions(rawCells, magpieResult);
-    } catch (e) {
-      if (process.env.TSDAILY_DEBUG) console.error('[tsdaily] Magpie ACP dedup skipped: ' + e.message);
-    }
+  } catch (e) {
+    if (process.env.TSDAILY_DEBUG) console.error('[tsdaily] Isolated harness fallback skipped: ' + e.message);
   }
 
   // ---------- apply client filter (-c) and build final per-day table ----------
   const table = new Map();
-  let cindyInTable = false;
   let traeInTable = false;
   const traeClientLabel = process.env.TRAE_CLIENT_LABEL || 'trae-solo';
   for (const cell of rawCells.values()) {
     if (!passesFilter(cell.client) || isEmptyCell(cell)) continue;
     if (!table.has(cell.date)) table.set(cell.date, new Map());
     table.get(cell.date).set(cell.client + SEP + cell.model, cell);
-    if (cell.client === cindyLabel) cindyInTable = true;
     if (traeMerged && cell.client === traeClientLabel) traeInTable = true;
   }
 
@@ -2112,10 +1514,7 @@ async function runReport() {
       ? ' [re-bucketed by hourly activity]'
       : rebucketMode === 'spread'
         ? ' [spread by elapsed day time]'
-        : '') +
-    (cindySpreadUsed && cindyInTable
-      ? ' [Cindy fallback spread by elapsed day time]'
-      : '');
+        : '');
   const hubNote = () => {
     if (hubSynced) return `Hub: synced local usage (${machineName}) -> ${hubUrl}`;
     if (hubOffline) return `[Hub: offline] ${hubUrl} unreachable. Local data not synced.`;
@@ -2165,7 +1564,6 @@ async function runReport() {
     const hn = hubNote();
     if (hn) console.log(hn);
     if (traeInTable) console.log('Includes Trae (trae-solo) local SQLCipher data; cost is approximate (built-in price table).');
-    if (cindyInTable) console.log('Includes Cindy local usage data.');
     process.exit(0);
   }
 
@@ -2293,8 +1691,6 @@ async function runReport() {
   if (hn) console.log(hn);
   if (traeInTable)
     console.log('Includes Trae (trae-solo) local SQLCipher data; Trae cost is an approximate built-in estimate (set TRAE_NO_COST=1 to zero it).');
-  if (cindyInTable)
-    console.log('Includes Cindy local usage data.');
 }
 
 const invokedDirectly = (() => {
@@ -2329,18 +1725,14 @@ export {
   decryptTraeToBuffer,
   readTraeUsage,
   resolveTraeSource,
-  readCindyUsage,
-  readCindyMeta,
   readTokscaleExtraScanPaths,
   isDirCoveredByTokscale,
   resolveCindyDirs,
-  resolveCindySources,
-  parseCindyPiJsonlLines,
-  parseCindyCodexJsonlLines,
-  parseClaudeSessionJsonlLines,
-  parseMagpieUsageLines,
-  applyMagpieAcpDeductions,
-  cleanCindyModel,
+  parsePiJsonlLines,
+  parseCodexJsonlLines,
+  readUncoveredPiSessions,
+  readUncoveredCodexSessions,
+  cleanModelName,
   parseTraeRows,
   computeRange,
   parseClientFilter,
