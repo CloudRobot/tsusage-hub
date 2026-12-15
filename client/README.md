@@ -18,7 +18,7 @@
 - **纯客户端时区对齐（零系统改动）**：脚本仅**读取**本机系统时区与 `tokscale` 桶时区，在脚本内部通过 `Intl` 显式时区计算将所有数据统一对齐至东八区（`Asia/Shanghai` / `UTC+8`），**绝不修改系统环境变量或外部工具配置**。
   - 若本机位于非东八区（如美西、欧洲等），脚本自动扩大查询窗口并调用 `tokscale hourly` 按小时重归到东八区日期（保证整数 Token 总量守恒）。
 - **零自定义环境变量**：云端地址、当前电脑端名称、鉴权 Token 全部集中在 `tsdaily.mjs` 顶部配置区，不同电脑复制后直接修改对应常量即可。
-- **多数据源融合与去重**：基于 `tokscale`（支持 Claude Code、Codex、Cursor、OpenCode、Antigravity、Gemini CLI、Copilot 等 50+ 软件），内置 Codex / `chatgpt-work` 细粒度拆分与离线 Trae（SQLCipher），不读取也不统计 Cindy 数据库（所有调度均归入其实际对应的底层 Harness Agent，如 `pi` / `codex` / `claude` / `antigravity-cli`），并支持通过 `tokscale` 的 `scanner.extraScanPaths` 扩展额外扫描目录。
+- **多数据源融合**：基于 `tokscale` 原生扫描（支持 Claude Code、Codex、Cursor、OpenCode、Antigravity、Gemini CLI、Copilot 等 50+ 软件），内置 Codex / `chatgpt-work` 细粒度拆分与离线 Trae（SQLCipher）；统计只使用原始数据源，所有用量均归入其实际对应的底层 Agent（如 `pi` / `codex` / `claude` / `antigravity-cli`），脚本自身不做任何额外目录探测或兜底解析。
 
 ### 3. 运行环境要求
 - **Node.js >= 22.5.0**（推荐 Node 22 LTS 或 Node 24，依赖内置模块 `node:sqlite`）。
@@ -170,66 +170,31 @@ Register-ScheduledTask -TaskName "tsusage-sync" -Action $action -Trigger $trigge
 
 ---
 
-## 六、配置额外扫描目录（Cindy / 自定义 Agent 隔离目录）
+## 六、配置额外扫描目录（自定义 Agent 隔离目录）
 
-当本机使用了 **Cindy**（或类似把 `pi` / `codex` 会话存放在独立目录的客户端/Bot）时，推荐在 `tokscale` 中补充 `scanner.extraScanPaths` 以获得原生解析速度与最完整的模型定价目录。
+`tsdaily.mjs` 的统计**完全依赖 `tokscale` 的原生扫描结果**：脚本自身不再探测、解析任何额外目录，也不做任何兜底合并。若某个 Agent / Bot 把会话存放在 `tokscale` 默认扫描范围之外的独立目录，请在 `tokscale` 中通过 `scanner.extraScanPaths` 自行补充，由 `tokscale` 统一解析与计价。
 
 ### 1. 在 `tokscale` 中配置 `scanner.extraScanPaths`
 
-打开本机 `tokscale` 的 `settings.json`（若尚未生成，可先执行一次 `tokscale clients` 或新建该文件），在 `scanner.extraScanPaths` 中加入对应系统的隔离目录：
+打开本机 `tokscale` 的 `settings.json`（若尚未生成，可先执行一次 `tokscale clients` 或新建该文件），在 `scanner.extraScanPaths` 中按 client 追加目录：
 
-| 平台 | `tokscale` 配置文件路径 | Cindy 数据目录默认位置 |
-| --- | --- | --- |
-| **Linux** | `~/.config/tokscale/settings.json` *(或 `$XDG_CONFIG_HOME/tokscale/settings.json`)* | `~/.config/CindyGlobal` |
-| **macOS** | `~/Library/Application Support/tokscale/settings.json` *(或 `~/.config/tokscale/settings.json`)* | `~/Library/Application Support/CindyGlobal` *(部分环境在 `~/.config/CindyGlobal`)* |
-| **Windows** | `%APPDATA%\tokscale\settings.json` *(或 `%USERPROFILE%\.config\tokscale\settings.json`)* | `%APPDATA%\CindyGlobal` |
+| 平台 | `tokscale` 配置文件路径 |
+| --- | --- |
+| **Linux** | `~/.config/tokscale/settings.json` *(或 `$XDG_CONFIG_HOME/tokscale/settings.json`)* |
+| **macOS** | `~/Library/Application Support/tokscale/settings.json` *(或 `~/.config/tokscale/settings.json`)* |
+| **Windows** | `%APPDATA%\tokscale\settings.json` *(或 `%USERPROFILE%\.config\tokscale\settings.json`)* |
 
-#### 示例 A：Linux（将 `<USER>` 替换为当前用户名）
+#### 示例（将 `<USER>` 与 `<隔离目录>` 替换为实际路径）
 ```json
 {
   "scanner": {
     "extraScanPaths": {
       "pi": [
-        "/home/<USER>/.config/CindyGlobal/pi-agent-home/sessions"
+        "/home/<USER>/<隔离目录>/pi-sessions"
       ],
       "codex": [
-        "/home/<USER>/.config/CindyGlobal/codex-home/sessions",
-        "/home/<USER>/.config/CindyGlobal/codex-home/archived_sessions"
-      ]
-    }
-  }
-}
-```
-
-#### 示例 B：macOS（将 `<USER>` 替换为当前用户名）
-*(先用 `ls ~/Library/Application\ Support/CindyGlobal ~/.config/CindyGlobal` 确认 Cindy 实际目录位置后填写：)*
-```json
-{
-  "scanner": {
-    "extraScanPaths": {
-      "pi": [
-        "/Users/<USER>/Library/Application Support/CindyGlobal/pi-agent-home/sessions"
-      ],
-      "codex": [
-        "/Users/<USER>/Library/Application Support/CindyGlobal/codex-home/sessions",
-        "/Users/<USER>/Library/Application Support/CindyGlobal/codex-home/archived_sessions"
-      ]
-    }
-  }
-}
-```
-
-#### 示例 C：Windows（将 `<USER>` 替换为当前用户名）
-```json
-{
-  "scanner": {
-    "extraScanPaths": {
-      "pi": [
-        "C:\\Users\\<USER>\\AppData\\Roaming\\CindyGlobal\\pi-agent-home\\sessions"
-      ],
-      "codex": [
-        "C:\\Users\\<USER>\\AppData\\Roaming\\CindyGlobal\\codex-home\\sessions",
-        "C:\\Users\\<USER>\\AppData\\Roaming\\CindyGlobal\\codex-home\\archived_sessions"
+        "/home/<USER>/<隔离目录>/codex-sessions",
+        "/home/<USER>/<隔离目录>/codex-archived-sessions"
       ]
     }
   }
@@ -237,14 +202,13 @@ Register-ScheduledTask -TaskName "tsusage-sync" -Action $action -Trigger $trigge
 ```
 
 > **重要注意事项**：
-> 1. **不要**把 `~/.claude/projects` 加入 `extraScanPaths.claude`：`tokscale` 默认已扫描该目录，再加会导致 `claude` 自身统计翻倍。
-> 2. **其他独立 Agent / Bot 目录**（如 `~/.openmausbot/pi-sessions` 等）也可按同样格式追加到 `extraScanPaths.<client>` 数组中（OpenCode 数据库路径则填进 `scanner.opencodeDbPaths`）。
-> 3. **去重联动**：`tsdaily.mjs` 会自动读取 `tokscale` 的 `settings.json`，已被 `extraScanPaths` 接管的目录不会在脚本内重复解析；若某台设备尚未配 `extraScanPaths`，脚本仍会自动发现 Cindy 的 `pi-agent-home` / `codex-home` 并归入 `pi` / `codex`，保证多端统计口径一致。
-> 4. **验证生效**：修改保存后执行 `tokscale clients`，若 `Pi` 与 `Codex CLI` 下出现 `extra (settings): ... ✓` 且消息数大于 0，即表示配置成功。
+> 1. **不要**把 `tokscale` 默认已扫描的目录（如 `~/.claude/projects`）重复加入 `extraScanPaths`，否则该 client 的统计会翻倍。
+> 2. **其他独立 Agent / Bot 目录**（如 `~/.openmausbot/pi-sessions` 等）按同样格式追加到 `extraScanPaths.<client>` 数组中（OpenCode 数据库路径则填进 `scanner.opencodeDbPaths`）。
+> 3. **验证生效**：修改保存后执行 `tokscale clients`，若对应 client 下出现 `extra (settings): ... ✓` 且消息数大于 0，即表示配置成功。
 
 ### 2. 统计口径说明
 
-- **不统计 Cindy（完全移除 Cindy 数据库读取）**：Cindy 仅作为外层编排壳，其拉起的任务最终都对应具体的底层 Harness Agent（如 `pi`、`claude`、`codex`、`antigravity-cli`）。`tsdaily.mjs` 不再读取 Cindy SQLite 数据库，也不再输出 `cindy` 客户端条目；未在 `extraScanPaths` 配置的隔离 `pi-agent-home` / `codex-home` 目录仍会自动兜底归入 `pi` / `codex`。
+- **只统计原始数据源**：所有用量均来自 `tokscale` 原生扫描到的原始会话数据，并归入其实际对应的底层 Agent（如 `pi`、`claude`、`codex`、`antigravity-cli` 等）；`tsdaily.mjs` 不做任何额外目录探测、额外数据库读取或兜底解析。
 - **升级覆盖历史数据**：调整 `extraScanPaths` 或升级客户端脚本后，若云端 Hub 此前已上报过重复数据，建议执行一次全量窗口重写：
   ```bash
   tsusage 14d --sync --replace-all   # 或 tsusage year --sync --replace-all

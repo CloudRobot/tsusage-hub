@@ -260,9 +260,6 @@ Trae (offline) options:
   TRAE_CLIENT_LABEL App label for Trae rows (default: trae-solo)
   TRAE_NO_COST=1   Zero out Trae cost (no built-in price table applied)
 
-Isolated harness dirs:
-  CINDY_DIR        Override CindyGlobal directory for uncovered pi-agent-home / codex-home fallback
-
 ChatGPT Work (offline) options:
   NO_CHATGPT_WORK=1  Keep 'codex' label (do not rename to chatgpt-work)
   CHATGPT_WORK_LABEL App label for ChatGPT Work rows (default: chatgpt-work)
@@ -701,42 +698,13 @@ function resolveCodexSessionOriginator(sessionId, homeDir = getHomeOverride()) {
 }
 
 // ============================================================================
-// Isolated harness agent dirs (uncovered pi/codex) & tokscale settings helpers
+// tokscale settings helpers (locate codex session files for originator resolution)
 // ============================================================================
 
 function getHomeOverride() {
   const hi = pass.indexOf('--home');
   if (hi !== -1 && pass[hi + 1]) return path.resolve(pass[hi + 1]);
   return process.env.USERPROFILE || process.env.HOME || os.homedir();
-}
-
-function uniqueExistingDirs(candidates) {
-  const out = [];
-  const seen = new Set();
-  for (const dir of candidates) {
-    if (!dir || !fs.existsSync(dir)) continue;
-    let real = dir;
-    try {
-      real = fs.realpathSync(dir);
-    } catch {
-      real = path.resolve(dir);
-    }
-    if (seen.has(real)) continue;
-    seen.add(real);
-    out.push(dir);
-  }
-  return out;
-}
-
-function resolveCindyDirs(homeDir = getHomeOverride()) {
-  if (process.env.CINDY_DIR) return uniqueExistingDirs([process.env.CINDY_DIR]);
-  const candidates = [];
-  if (process.env.APPDATA) candidates.push(path.join(process.env.APPDATA, 'CindyGlobal'));
-  if (process.platform === 'darwin') {
-    candidates.push(path.join(homeDir, 'Library', 'Application Support', 'CindyGlobal'));
-  }
-  candidates.push(path.join(homeDir, '.config', 'CindyGlobal'));
-  return uniqueExistingDirs(candidates);
 }
 
 function resolveTokscaleSettingsFiles(homeDir = getHomeOverride()) {
@@ -789,259 +757,6 @@ function readTokscaleExtraScanPaths(homeDir = getHomeOverride()) {
     }
   }
   return out;
-}
-
-function isDirCoveredByTokscale(targetDir, configuredPaths) {
-  if (!targetDir || !Array.isArray(configuredPaths) || !configuredPaths.length || !fs.existsSync(targetDir)) {
-    return false;
-  }
-  let targetReal;
-  try {
-    targetReal = fs.realpathSync(targetDir);
-  } catch {
-    targetReal = path.resolve(targetDir);
-  }
-  for (const p of configuredPaths) {
-    if (!p || !fs.existsSync(p)) continue;
-    let pReal;
-    try {
-      pReal = fs.realpathSync(p);
-    } catch {
-      pReal = path.resolve(p);
-    }
-    if (targetReal === pReal || targetReal.startsWith(pReal + path.sep)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function walkFiles(dir, ext = '.jsonl', minMtimeMs = 0) {
-  const out = [];
-  if (!dir || !fs.existsSync(dir)) return out;
-  const stack = [dir];
-  while (stack.length) {
-    const cur = stack.pop();
-    let entries;
-    try {
-      entries = fs.readdirSync(cur, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const ent of entries) {
-      const p = path.join(cur, ent.name);
-      if (ent.isDirectory()) {
-        stack.push(p);
-      } else if (ent.isFile() || ent.isSymbolicLink()) {
-        if (ext && !ent.name.endsWith(ext)) continue;
-        if (minMtimeMs > 0) {
-          try {
-            if (fs.statSync(p).mtimeMs < minMtimeMs) continue;
-          } catch {
-            continue;
-          }
-        }
-        out.push(p);
-      }
-    }
-  }
-  return out;
-}
-
-function cleanModelName(model) {
-  if (!model) return 'unknown';
-  return model.split('#')[0].trim();
-}
-
-function estimateFallbackCost(model, input, output, reasoning, cr, cw) {
-  return estimateTraeCost(model, {
-    prompt_tokens: input,
-    completion_tokens: (output || 0) + (reasoning || 0),
-    cache_read_input_tokens: cr,
-    cache_creation_input_tokens: cw,
-  });
-}
-
-function parsePiJsonlLines(lines, range) {
-  const [start, end] = range;
-  const cells = [];
-
-  for (const line of lines) {
-    if (!line || !line.trim()) continue;
-    let o;
-    try {
-      o = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const u = o.message?.usage;
-    const rawModel = o.message?.model;
-    if (!u || !rawModel || rawModel === '<synthetic>') continue;
-    const ms = Date.parse(o.timestamp || '');
-    if (!Number.isFinite(ms)) continue;
-
-    const model = cleanModelName(rawModel);
-    const date = targetIso(ms);
-    if (date < start || date > end) continue;
-
-    const input = Number(u.input) || 0;
-    const cr = Number(u.cacheRead) || 0;
-    const cw = Number(u.cacheWrite) || 0;
-    const rawOut = Number(u.output) || 0;
-    const rawReas = Number(u.reasoning) || 0;
-    const rawTotal = Number(u.totalTokens) || 0;
-
-    let output = rawOut;
-    let reasoning = rawReas;
-    let total = rawTotal;
-    if (rawReas > 0 && rawReas <= rawOut && (input + rawOut + cr + cw === rawTotal || !rawTotal)) {
-      output = rawOut - rawReas;
-      total = rawTotal || input + rawOut + cr + cw;
-    } else if (!total) {
-      total = input + output + reasoning + cr + cw;
-    }
-    if (!total) continue;
-
-    const explicitCost = Number(u.cost?.total) || 0;
-    const cost = explicitCost > 0 ? explicitCost : estimateFallbackCost(model, input, output, reasoning, cr, cw);
-
-    cells.push({
-      date,
-      client: 'pi',
-      model,
-      input,
-      output,
-      cr,
-      cw,
-      total,
-      cost,
-      last_active_at: targetTimestamp(ms),
-    });
-  }
-
-  return cells;
-}
-
-function readUncoveredPiSessions(baseDirs, range, skipDirs = []) {
-  const minMtime = zonedToUtcMs(range[0], 0, 0, TARGET_TZ) - 3600_000;
-  const cells = [];
-
-  for (const dir of baseDirs) {
-    const sessDir = path.join(dir, 'pi-agent-home', 'sessions');
-    if (!fs.existsSync(sessDir)) continue;
-    if (skipDirs.length && isDirCoveredByTokscale(sessDir, skipDirs)) continue;
-    for (const file of walkFiles(sessDir, '.jsonl', minMtime)) {
-      let raw;
-      try {
-        raw = fs.readFileSync(file, 'utf8');
-      } catch {
-        continue;
-      }
-      cells.push(...parsePiJsonlLines(raw.split('\n'), range));
-    }
-  }
-
-  return cells;
-}
-
-function parseCodexJsonlLines(lines, range) {
-  const [start, end] = range;
-  const cells = [];
-  let currentModel = '';
-  let prevTotKey = '';
-
-  for (const line of lines) {
-    if (!line || !line.trim()) continue;
-    let o;
-    try {
-      o = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (o.type === 'turn_context' && o.payload?.model) {
-      currentModel = cleanModelName(o.payload.model);
-      continue;
-    }
-    if (o.type !== 'event_msg' || o.payload?.type !== 'token_count' || !o.payload?.info?.last_token_usage) {
-      continue;
-    }
-    const info = o.payload.info;
-    const t = info.total_token_usage;
-    const totKey = t
-      ? `${t.input_tokens || 0}|${t.cached_input_tokens || 0}|${t.output_tokens || 0}|${t.reasoning_output_tokens || 0}`
-      : '';
-    if (totKey && totKey === prevTotKey) continue;
-    if (totKey) prevTotKey = totKey;
-
-    const ms = Date.parse(o.timestamp || '');
-    if (!Number.isFinite(ms)) continue;
-    const model = currentModel || 'unknown';
-    const date = targetIso(ms);
-    if (date < start || date > end) continue;
-
-    const u = info.last_token_usage;
-    const rawIn = Number(u.input_tokens) || 0;
-    const ci = Number(u.cached_input_tokens) || 0;
-    const input = Math.max(0, rawIn - ci);
-    const cr = ci;
-    const cw = Number(u.cache_write_input_tokens) || 0;
-    const rawOut = Number(u.output_tokens) || 0;
-    const rawReas = Number(u.reasoning_output_tokens) || 0;
-    const rawTotal = Number(u.total_tokens) || 0;
-
-    let output = rawOut;
-    let reasoning = rawReas;
-    if (
-      info.last_usage_includes_reasoning === true ||
-      (rawReas > 0 && rawReas <= rawOut && rawIn + rawOut === rawTotal)
-    ) {
-      output = rawOut - rawReas;
-    }
-    const total = input + cr + cw + output + reasoning;
-    if (!total) continue;
-
-    cells.push({
-      date,
-      client: 'codex',
-      model,
-      input,
-      output,
-      cr,
-      cw,
-      total,
-      cost: estimateFallbackCost(model, input, output, reasoning, cr, cw),
-      last_active_at: targetTimestamp(ms),
-    });
-  }
-
-  return cells;
-}
-
-function readUncoveredCodexSessions(baseDirs, range, skipDirs = []) {
-  const minMtime = zonedToUtcMs(range[0], 0, 0, TARGET_TZ) - 3600_000;
-  const cells = [];
-  const seenFiles = new Set();
-
-  for (const dir of baseDirs) {
-    for (const sub of ['sessions', 'archived_sessions']) {
-      const sessDir = path.join(dir, 'codex-home', sub);
-      if (!fs.existsSync(sessDir)) continue;
-      if (skipDirs.length && isDirCoveredByTokscale(sessDir, skipDirs)) continue;
-      for (const file of walkFiles(sessDir, '.jsonl', minMtime)) {
-        if (seenFiles.has(file)) continue;
-        seenFiles.add(file);
-        let raw;
-        try {
-          raw = fs.readFileSync(file, 'utf8');
-        } catch {
-          continue;
-        }
-        cells.push(...parseCodexJsonlLines(raw.split('\n'), range));
-      }
-    }
-  }
-
-  return cells;
 }
 
 // ============================================================================
@@ -1382,33 +1097,6 @@ async function runReport() {
     if (process.env.TSDAILY_DEBUG) console.error('[tsdaily] Trae merge skipped: ' + e.message);
   }
 
-  // ---------- merge uncovered isolated harness agent dirs (pi-agent-home / codex-home) ----------
-  // Cindy DB is never read and 'cindy' is never emitted: every workload maps to its underlying
-  // harness agent (pi, codex, claude, antigravity-cli, ...). Directories already covered by
-  // tokscale scanner.extraScanPaths are skipped so tokscale stays authoritative.
-  const homeDir = getHomeOverride();
-
-  try {
-    const isolatedDirs = resolveCindyDirs(homeDir);
-    if (isolatedDirs.length) {
-      const extraScanPaths = readTokscaleExtraScanPaths(homeDir);
-      if (passesFilter('pi')) {
-        const tokscalePiCovered = [path.join(homeDir, '.pi', 'agent', 'sessions'), ...(extraScanPaths.pi || [])];
-        for (const r of readUncoveredPiSessions(isolatedDirs, [rangeStart, rangeEnd], tokscalePiCovered)) {
-          addRawCell(r);
-        }
-      }
-      if (passesFilter('codex')) {
-        const tokscaleCodexCovered = [path.join(homeDir, '.codex', 'sessions'), ...(extraScanPaths.codex || [])];
-        for (const r of readUncoveredCodexSessions(isolatedDirs, [rangeStart, rangeEnd], tokscaleCodexCovered)) {
-          addRawCell(r);
-        }
-      }
-    }
-  } catch (e) {
-    if (process.env.TSDAILY_DEBUG) console.error('[tsdaily] Isolated harness fallback skipped: ' + e.message);
-  }
-
   // ---------- apply client filter (-c) and build final per-day table ----------
   const table = new Map();
   let traeInTable = false;
@@ -1726,13 +1414,6 @@ export {
   readTraeUsage,
   resolveTraeSource,
   readTokscaleExtraScanPaths,
-  isDirCoveredByTokscale,
-  resolveCindyDirs,
-  parsePiJsonlLines,
-  parseCodexJsonlLines,
-  readUncoveredPiSessions,
-  readUncoveredCodexSessions,
-  cleanModelName,
   parseTraeRows,
   computeRange,
   parseClientFilter,
