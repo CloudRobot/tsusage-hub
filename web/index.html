@@ -1010,41 +1010,39 @@
         <div class="table-wrap" id="agentOverviewTable"></div>
       </div>
 
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <div class="card-title">Agent × Model 交叉视图</div>
-              <div class="card-sub">每个 Agent 的模型分布 / 单模型跨 Agent 对比（悬停查看命中率与 Agent 内占比）</div>
-            </div>
-            <div class="seg" id="agentModelSeg">
-              <button data-am="agent" class="active" onclick="switchAgentModelView('agent')">Agent → 模型</button>
-              <button data-am="model" onclick="switchAgentModelView('model')">模型 → Agent</button>
-            </div>
+      <div class="card" style="margin-bottom: 18px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Agent × Model 交叉视图</div>
+            <div class="card-sub">每个 Agent 的模型分布 / 单模型跨 Agent 对比（悬停查看命中率与 Agent 内占比）</div>
           </div>
-          <div class="table-wrap" id="agentModelMatrix"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <div class="card-title">分 Agent 缓存趋势</div>
-              <div class="card-sub">各 Agent 的 Cache Read / Cache Write / Input 或命中率随时间变化</div>
-            </div>
-            <div class="seg" id="agentCacheMetricSeg">
-              <button data-acm="cr" class="active" onclick="switchAgentCacheMetric('cr')">Cache Read</button>
-              <button data-acm="cw" onclick="switchAgentCacheMetric('cw')">Cache Write</button>
-              <button data-acm="input" onclick="switchAgentCacheMetric('input')">Input</button>
-              <button data-acm="hit" onclick="switchAgentCacheMetric('hit')">命中率</button>
-            </div>
+          <div class="seg" id="agentModelSeg">
+            <button data-am="agent" class="active" onclick="switchAgentModelView('agent')">Agent → 模型</button>
+            <button data-am="model" onclick="switchAgentModelView('model')">模型 → Agent</button>
           </div>
-          <div class="trend-stage" id="agentCacheStage"></div>
-          <div class="trend-x-row" id="agentCacheXRow"></div>
-          <div class="trend-legend" id="agentCacheLegend"></div>
         </div>
+        <div class="table-wrap" id="agentModelMatrix"></div>
       </div>
 
-      <div class="card" style="margin-top: 18px;">
+      <div class="card" style="margin-bottom: 18px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">分 Agent 缓存趋势</div>
+            <div class="card-sub">各 Agent 的 Cache Read / Cache Write / Input 或命中率随时间变化</div>
+          </div>
+          <div class="seg" id="agentCacheMetricSeg">
+            <button data-acm="cr" class="active" onclick="switchAgentCacheMetric('cr')">Cache Read</button>
+            <button data-acm="cw" onclick="switchAgentCacheMetric('cw')">Cache Write</button>
+            <button data-acm="input" onclick="switchAgentCacheMetric('input')">Input</button>
+            <button data-acm="hit" onclick="switchAgentCacheMetric('hit')">命中率</button>
+          </div>
+        </div>
+        <div class="trend-stage" id="agentCacheStage"></div>
+        <div class="trend-x-row" id="agentCacheXRow"></div>
+        <div class="trend-legend" id="agentCacheLegend"></div>
+      </div>
+
+      <div class="card">
         <div class="card-header">
           <div>
             <div class="card-title">Agent 缓存效率（分 Agent 独立计算）</div>
@@ -1386,7 +1384,7 @@
     let hourTrendData = null;         // 按日视图的逐小时趋势（/api/trend?granularity=hour）
     let agentCacheMetric = 'cr';      // 分 Agent 缓存趋势指标：cr | cw | input | hit
     let agentModelView = 'agent';     // Agent × Model 视图方向：agent | model
-    let activeTrendOpts = null;       // drawStackedBars 当前使用的取值器（供 tooltip 复用）
+    const trendChartStates = new Map(); // 按 stage.id 隔离多张趋势图的 buckets 与取值器
 
     function parseIsoDate(iso) {
       const p = (iso || '').split('-');
@@ -1409,7 +1407,6 @@
     let machineColorMap = new Map();
 
     let trendData = null;
-    let activeTrendBuckets = [];
     let habitsTrendData = null; // 30 天按日趋势，供工作日 vs 周末习惯分析
     let sparkTrendData = null;  // 最近 7 天趋势（按日视图下的 Sparkline）
     let recentItems = [];
@@ -2167,7 +2164,7 @@
 
     function drawStackedBars(buckets, gran, stage, xRow, legend, opts) {
       opts = opts || {};
-      activeTrendBuckets = buckets;
+      const stageId = stage.id || 'default';
       // opts 允许调用方自定义取值口径（分 Agent 缓存趋势）；缺省保持原有按端/按软件堆叠行为
       const getMap = opts.getMap || ((b) => {
         if (trendStack === 'machine') return globalMetric === 'cost' ? (b.cost_by_machine || {}) : (b.by_machine || {});
@@ -2176,7 +2173,7 @@
       const getTotal = opts.getTotal || ((b) => globalMetric === 'cost' ? (b.cost || 0) : (b.total || 0));
       const fmtVal = opts.format || ((v) => globalMetric === 'cost' ? usdCompact(v) : formatTokens(v));
       const colorFor = opts.colorOf || ((k, idx) => trendStack === 'machine' ? getMachineColor(k) : STACK_PALETTE[idx % STACK_PALETTE.length]);
-      activeTrendOpts = { getMap, getTotal, fmtVal };
+      trendChartStates.set(stageId, { buckets, opts: { getMap, getTotal, fmtVal } });
 
       const seriesTotals = new Map();
       let maxVal = 0;
@@ -2211,7 +2208,7 @@
         const clickHandler = (gran === 'hour' || opts.noClick) ? '' : `onclick="onTrendBarClick('${escHtml(b.key)}', '${gran}')"`;
         return `
           <div class="trend-col" ${clickHandler}
-               onmouseenter="showTrendTip(${idx}, '${gran}', event)"
+               onmouseenter="showTrendTip(${idx}, '${gran}', event, '${escHtml(stageId)}')"
                onmouseleave="hideHmTip()">
             <div class="trend-bar-stack" style="height: ${hPct}%;">${segs}</div>
           </div>
@@ -2238,11 +2235,12 @@
       `).join('');
     }
 
-    function showTrendTip(idx, gran, event) {
+    function showTrendTip(idx, gran, event, stageId) {
       const tip = document.getElementById('hmTooltip');
-      const b = activeTrendBuckets[idx];
+      const state = trendChartStates.get(stageId || 'trendStage') || {};
+      const b = (state.buckets || [])[idx];
       if (!tip || !b) return;
-      const o = activeTrendOpts || {};
+      const o = state.opts || {};
       const m = o.getMap ? o.getMap(b) : (trendStack === 'machine'
         ? (globalMetric === 'cost' ? (b.cost_by_machine || {}) : (b.by_machine || {}))
         : (globalMetric === 'cost' ? (b.cost_by_client || {}) : (b.by_client || {})));
@@ -2579,7 +2577,11 @@
         for (const b of buckets) for (const k of Object.keys(b.by_client_cache || {})) names.add(k);
         const list = [...names];
         const colors = new Map(list.map((n, i) => [n, STACK_PALETTE[i % STACK_PALETTE.length]]));
-        const w = 720, h = 160, pad = 24;
+        const w = 1120, h = 178, pad = 24;
+        const guides = [25, 50, 75].map(pct => {
+          const gy = (h - pad - (pct / 100) * (h - pad * 2)).toFixed(1);
+          return `<line x1="${pad}" y1="${gy}" x2="${w - pad}" y2="${gy}" stroke="rgba(128,128,128,0.14)" stroke-dasharray="4 4" />`;
+        }).join('');
         const lines = list.map(n => {
           const pts = buckets.map((b, i) => {
             const cc = (b.by_client_cache || {})[n];
@@ -2591,7 +2593,7 @@
           }).filter(Boolean).join(' ');
           return pts ? `<polyline fill="none" stroke="${colors.get(n)}" stroke-width="2" points="${pts}" />` : '';
         }).join('');
-        stage.innerHTML = `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none">${lines}</svg>`;
+        stage.innerHTML = `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none">${guides}${lines}</svg>`;
         if (xRow) xRow.innerHTML = buckets.map(b => `<div class="trend-x-label">${escHtml(gran === 'hour' ? b.key.slice(11) + ':00' : b.key.slice(5))}</div>`).join('');
         if (legend) legend.innerHTML = list.map(n => `<div class="trend-legend-item"><span class="trend-legend-dot" style="background:${colors.get(n)};"></span><span>${escHtml(n)}</span></div>`).join('');
         return;
