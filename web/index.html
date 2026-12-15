@@ -936,6 +936,11 @@
       <span class="filter-label">筛选终端：</span>
     </div>
 
+    <!-- 全局 Agent 筛选胶囊条 -->
+    <div class="device-filter-bar" id="agentFilterBar">
+      <span class="filter-label">筛选 Agent：</span>
+    </div>
+
     <!-- ==================== 页面 1：全局概览 ==================== -->
     <section id="page-overview">
       <div class="grid-4" id="kpiRow"></div>
@@ -993,6 +998,60 @@
           </div>
           <div class="share-list" id="topModelsList"></div>
         </div>
+      </div>
+      <!-- Agent 概览与主力 Agent 识别 -->
+      <div class="card" style="margin-bottom: 18px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Agent 概览与主力 Agent 识别</div>
+            <div class="card-sub">按 Agent（软件 / 客户端）先聚合再计算：用量、占比、活跃模型与机器数、环比与缓存命中率</div>
+          </div>
+        </div>
+        <div class="table-wrap" id="agentOverviewTable"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Agent × Model 交叉视图</div>
+              <div class="card-sub">每个 Agent 的模型分布 / 单模型跨 Agent 对比（悬停查看命中率与 Agent 内占比）</div>
+            </div>
+            <div class="seg" id="agentModelSeg">
+              <button data-am="agent" class="active" onclick="switchAgentModelView('agent')">Agent → 模型</button>
+              <button data-am="model" onclick="switchAgentModelView('model')">模型 → Agent</button>
+            </div>
+          </div>
+          <div class="table-wrap" id="agentModelMatrix"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">分 Agent 缓存趋势</div>
+              <div class="card-sub">各 Agent 的 Cache Read / Cache Write / Input 或命中率随时间变化</div>
+            </div>
+            <div class="seg" id="agentCacheMetricSeg">
+              <button data-acm="cr" class="active" onclick="switchAgentCacheMetric('cr')">Cache Read</button>
+              <button data-acm="cw" onclick="switchAgentCacheMetric('cw')">Cache Write</button>
+              <button data-acm="input" onclick="switchAgentCacheMetric('input')">Input</button>
+              <button data-acm="hit" onclick="switchAgentCacheMetric('hit')">命中率</button>
+            </div>
+          </div>
+          <div class="trend-stage" id="agentCacheStage"></div>
+          <div class="trend-x-row" id="agentCacheXRow"></div>
+          <div class="trend-legend" id="agentCacheLegend"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top: 18px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Agent 缓存效率（分 Agent 独立计算）</div>
+            <div class="card-sub">严格命中率 = CR / (Input + CR + CW)；Legacy = CR / (Input + CR)；复用比 / 写读比仅在上报了 cache_write 时可用</div>
+          </div>
+        </div>
+        <div class="table-wrap" id="agentCacheTable"></div>
       </div>
     </section>
 
@@ -1322,6 +1381,12 @@
     let serverTodayStr = '';
     let userSelectedCustomDate = false;
     let selectedMachine = '';
+    let selectedClient = '';          // Agent（软件/客户端）筛选
+    let agentsData = null;            // /api/agents 响应
+    let hourTrendData = null;         // 按日视图的逐小时趋势（/api/trend?granularity=hour）
+    let agentCacheMetric = 'cr';      // 分 Agent 缓存趋势指标：cr | cw | input | hit
+    let agentModelView = 'agent';     // Agent × Model 视图方向：agent | model
+    let activeTrendOpts = null;       // drawStackedBars 当前使用的取值器（供 tooltip 复用）
 
     function parseIsoDate(iso) {
       const p = (iso || '').split('-');
@@ -1547,6 +1612,17 @@
       loadRecent();
       loadHabitEvents();
       loadHeatmap();
+      loadAgents();
+    }
+
+    function selectClientFilter(client) {
+      selectedClient = (selectedClient === client) ? '' : (client || '');
+      renderAgentFilterBar();
+      renderAllFromCache();
+      loadTrend();
+      loadRecent();
+      loadHabitEvents();
+      loadHeatmap();
     }
 
     function updateUI() {
@@ -1611,15 +1687,32 @@
       await Promise.all([loadData(), loadHeatmap(), loadHabitEvents()]);
     }
 
-    async function loadData() {
+    // 防抖：快速切换周期 / 日期时只发最后一轮请求
+    let loadDataTimer = null;
+    let loadDataWaiters = [];
+    function loadData() {
+      return new Promise((resolve) => {
+        loadDataWaiters.push(resolve);
+        if (loadDataTimer) clearTimeout(loadDataTimer);
+        loadDataTimer = setTimeout(async () => {
+          loadDataTimer = null;
+          const waiters = loadDataWaiters;
+          loadDataWaiters = [];
+          try { await loadDataNow(); } finally { waiters.forEach(fn => fn()); }
+        }, 120);
+      });
+    }
+
+    async function loadDataNow() {
       const qs = buildPeriodQueryString();
       const prev = computePrevQueryRange();
       const prevQs = `period=${currentPeriod}&start_date=${prev.start}&end_date=${prev.end}`;
+      const cf = clientFilterParam();
 
       try {
         const [curRes, prevRes, machRes] = await Promise.all([
-          fetch(`/api/daily?${qs}&by_machine=1`),
-          fetch(`/api/daily?${prevQs}&by_machine=1`).catch(() => null),
+          fetch(`/api/daily?${qs}&by_machine=1${cf}`),
+          fetch(`/api/daily?${prevQs}&by_machine=1${cf}`).catch(() => null),
           fetch(`/api/machines`).catch(() => null)
         ]);
         if (!curRes.ok) throw new Error('HTTP ' + curRes.status);
@@ -1669,32 +1762,59 @@
       loadTrend();
       loadRecent();
       loadHabitEvents();
+      loadAgents();
+    }
+
+    // /api/agents：分 Agent 用量与缓存效率（服务端先 GROUP BY client 再算比率）
+    async function loadAgents() {
+      const qs = buildPeriodQueryString();
+      const mf = selectedMachine ? `&machine=${encodeURIComponent(selectedMachine)}` : '';
+      try {
+        const res = await fetch(`/api/agents?${qs}${mf}`);
+        agentsData = res.ok ? await res.json() : null;
+      } catch (_) {
+        agentsData = null;
+      }
+      const names = ((agentsData && agentsData.items) || []).map(i => i.client);
+      if (selectedClient && !names.includes(selectedClient)) selectedClient = '';
+      renderAgentFilterBar();
+      if (currentPage === 'overview') renderAgentSections();
+    }
+
+    function agentItems() {
+      const items = (agentsData && agentsData.items) || [];
+      return selectedClient ? items.filter(i => i.client === selectedClient) : items;
     }
 
     async function loadTrend() {
       const qs = buildPeriodQueryString();
       const mf = selectedMachine ? `&machine=${encodeURIComponent(selectedMachine)}` : '';
+      const cf = clientFilterParam();
       const anchor = formatDate(currentDate);
       const start7 = formatDate(new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate() - 6));
       const start30 = formatDate(new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate() - 29));
 
       try {
-        const reqs = [fetch(`/api/trend?${qs}${mf}`)];
-        // 按日或按年时额外拉取近 7 天（Sparkline）和近 30 天（工作日 vs 周末习惯）
+        const reqs = [fetch(`/api/trend?${qs}${mf}${cf}`)];
+        // 按日：当日逐小时分布（usage_events）+ 近 7 天 Sparkline；按日/按年：近 30 天习惯
         if (currentPeriod === 'day') {
-          reqs.push(fetch(`/api/trend?period=week&start_date=${start7}&end_date=${anchor}${mf}`));
+          reqs.push(fetch(`/api/trend?period=day&start_date=${anchor}&end_date=${anchor}&granularity=hour${mf}${cf}`));
+          reqs.push(fetch(`/api/trend?period=week&start_date=${start7}&end_date=${anchor}${mf}${cf}`));
         }
         if (currentPeriod === 'day' || currentPeriod === 'year') {
-          reqs.push(fetch(`/api/trend?period=month&start_date=${start30}&end_date=${anchor}${mf}`));
+          reqs.push(fetch(`/api/trend?period=month&start_date=${start30}&end_date=${anchor}${mf}${cf}`));
         }
         const results = await Promise.all(reqs);
         if (results[0].ok) trendData = await results[0].json();
 
         let idx = 1;
         if (currentPeriod === 'day') {
+          hourTrendData = results[idx] && results[idx].ok ? await results[idx].json() : null;
+          idx++;
           sparkTrendData = results[idx] && results[idx].ok ? await results[idx].json() : null;
           idx++;
         } else {
+          hourTrendData = null;
           sparkTrendData = trendData;
         }
         if (currentPeriod === 'day' || currentPeriod === 'year') {
@@ -1707,6 +1827,7 @@
       if (currentPage === 'overview') {
         renderOverviewKpis();
         renderTrend();
+        renderAgentCacheTrend();
       } else if (currentPage === 'devices') {
         renderDevicesPage();
       } else if (currentPage === 'habits') {
@@ -1717,6 +1838,7 @@
     async function loadRecent() {
       let url = `/api/recent?limit=${recentLimit}`;
       if (selectedMachine) url += `&machine=${encodeURIComponent(selectedMachine)}`;
+      url += clientFilterParam();
       if (recentScope === 'period' && currentRange.start && currentRange.end) {
         url += `&start_date=${currentRange.start}&end_date=${currentRange.end}`;
       }
@@ -1736,7 +1858,7 @@
     async function loadHabitEvents() {
       const mf = selectedMachine ? `&machine=${encodeURIComponent(selectedMachine)}` : '';
       try {
-        const res = await fetch(`/api/recent?limit=200&events_only=1${mf}`);
+        const res = await fetch(`/api/recent?limit=200&events_only=1${mf}${clientFilterParam()}`);
         if (res.ok) {
           const data = await res.json();
           habitEvents = data.items || [];
@@ -1776,8 +1898,27 @@
     }
 
     // ============ 聚合与渲染主控 ============
+    // 兼容 by_machine=1（单值）与非 by_machine（GROUP_CONCAT 逗号分隔）两种 machines 形态
+    function matchesMachine(item, machine) {
+      if (!machine) return true;
+      const m = (item && item.machines) || '';
+      if (m === machine) return true;
+      return m.split(',').map(s => s.trim()).includes(machine);
+    }
+
     function getFilteredItems(src) {
-      return selectedMachine ? src.filter(i => i.machines === selectedMachine) : src;
+      let out = src || [];
+      if (selectedMachine) out = out.filter(i => matchesMachine(i, selectedMachine));
+      if (selectedClient) out = out.filter(i => (i.client || '') === selectedClient);
+      return out;
+    }
+
+    function clientFilterParam() {
+      return selectedClient ? `&client=${encodeURIComponent(selectedClient)}` : '';
+    }
+
+    function cacheScopeLabel() {
+      return selectedClient ? `口径：Agent「${selectedClient}」` : '口径：跨 Agent 混合';
     }
 
     function normalizeModelMap(items) {
@@ -1795,7 +1936,7 @@
         return (stripped !== base && baseKeys.has(stripped)) ? stripped : base;
       };
 
-      const totals = { input: 0, output: 0, cr: 0, cw: 0, total: 0, cost: 0 };
+      const totals = { input: 0, output: 0, cr: 0, cw: 0, reasoning: 0, total: 0, cost: 0 };
       const clientSet = new Set();
       const machineSet = new Set();
       const modelMap = new Map();
@@ -1805,6 +1946,7 @@
         totals.output += item.output || 0;
         totals.cr += item.cr || 0;
         totals.cw += item.cw || 0;
+        totals.reasoning += item.reasoning || 0;
         totals.total += item.total || 0;
         totals.cost += item.cost || 0;
         if (item.client) clientSet.add(item.client);
@@ -1812,7 +1954,7 @@
 
         const mName = norm(item.model);
         if (!modelMap.has(mName)) {
-          modelMap.set(mName, { model: mName, rawNames: new Set(), input: 0, output: 0, cr: 0, cw: 0, tokens: 0, cost: 0, clients: new Set(), machines: new Set() });
+          modelMap.set(mName, { model: mName, rawNames: new Set(), input: 0, output: 0, cr: 0, cw: 0, reasoning: 0, tokens: 0, cost: 0, clients: new Set(), machines: new Set() });
         }
         const entry = modelMap.get(mName);
         if (item.model && item.model.trim()) entry.rawNames.add(item.model.trim());
@@ -1820,6 +1962,7 @@
         entry.output += item.output || 0;
         entry.cr += item.cr || 0;
         entry.cw += item.cw || 0;
+        entry.reasoning += item.reasoning || 0;
         entry.tokens += item.total || 0;
         entry.cost += item.cost || 0;
         if (item.client) entry.clients.add(item.client);
@@ -1851,6 +1994,7 @@
         renderTrend();
         renderDeviceShare();
         renderTopLists();
+        renderAgentSections();
       } else if (currentPage === 'devices') {
         renderDevicesPage();
       } else if (currentPage === 'habits') {
@@ -1944,7 +2088,7 @@
         {
           label: 'Prompt Cache 命中率',
           val: cacheHit.toFixed(1) + '%',
-          valTitle: `CacheRead ${nf.format(totals.cr)} / (Input+CacheRead) ${nf.format(totals.input + totals.cr)}`,
+          valTitle: `CacheRead ${nf.format(totals.cr)} / (Input+CacheRead) ${nf.format(totals.input + totals.cr)} · ${cacheScopeLabel()}`,
           valCls: '',
           delta: cacheDelta.text,
           deltaCls: cacheDelta.cls,
@@ -1993,37 +2137,23 @@
       const xRow = document.getElementById('trendXRow');
       const legend = document.getElementById('trendLegend');
 
-      // 按日视图：展示当日基于增量同步事件的 24h 分段柱图（如果无事件则说明按日聚合特性）
+      // 按日视图：直接使用 /api/trend?granularity=hour 的真实逐小时聚合（usage_events）
       if (currentPeriod === 'day') {
         const targetDay = formatDate(currentDate);
-        titleEl.innerText = `当日增量同步时段分布 (${targetDay})`;
-        const dayEvents = habitEvents.filter(e => e.date === targetDay);
-        if (dayEvents.length === 0) {
-          subEl.innerText = '今日暂无增量事件流明细；切换按周/按月可查看每日堆叠趋势';
+        titleEl.innerText = `当日逐小时消耗分布 (${targetDay})`;
+        const hb = (hourTrendData && hourTrendData.buckets) || [];
+        const hasData = hb.some(b => (b.total || 0) > 0);
+        if (!hasData) {
+          subEl.innerText = '当日暂无增量事件；切换按周/按月可查看每日堆叠趋势';
           stage.innerHTML = `<div style="color: var(--muted); font-size: 13px; margin: auto; text-align:center;">
-            当日数据按天聚合存储，暂无小时级增量事件流<br><span style="font-size:11.5px;">提示：切换顶部「按周」或「按月」可查看逐日各端对比趋势</span>
+            当日暂无小时级增量事件<br><span style="font-size:11.5px;">提示：切换顶部「按周」或「按月」可查看逐日各端对比趋势</span>
           </div>`;
           xRow.innerHTML = '';
           legend.innerHTML = '';
           return;
         }
-        subEl.innerText = `基于 ${dayEvents.length} 条增量事件 (UTC+8)，展示当日每 2 小时同步分布`;
-        const buckets = Array.from({ length: 12 }, (_, idx) => ({
-          key: `${String(idx * 2).padStart(2, '0')}h`,
-          total: 0, cost: 0, by_machine: {}, by_client: {}, cost_by_machine: {}, cost_by_client: {}
-        }));
-        for (const ev of dayEvents) {
-          const m = /(\d{2}):\d{2}/.exec(ev.ts || '');
-          const hr = m ? Math.min(11, Math.floor(Number(m[1]) / 2)) : 0;
-          const b = buckets[hr];
-          b.total += ev.total || 0;
-          b.cost += ev.cost || 0;
-          b.by_machine[ev.machine] = (b.by_machine[ev.machine] || 0) + (ev.total || 0);
-          b.cost_by_machine[ev.machine] = (b.cost_by_machine[ev.machine] || 0) + (ev.cost || 0);
-          b.by_client[ev.client] = (b.by_client[ev.client] || 0) + (ev.total || 0);
-          b.cost_by_client[ev.client] = (b.cost_by_client[ev.client] || 0) + (ev.cost || 0);
-        }
-        drawStackedBars(buckets, 'hour', stage, xRow, legend);
+        subEl.innerText = `基于 usage_events 逐小时聚合 (UTC+8) · 共 ${hb.length} 个小时桶 · ${cacheScopeLabel()}`;
+        drawStackedBars(hb, 'hour', stage, xRow, legend);
         return;
       }
 
@@ -2035,16 +2165,23 @@
       drawStackedBars(buckets, gran, stage, xRow, legend);
     }
 
-    function drawStackedBars(buckets, gran, stage, xRow, legend) {
+    function drawStackedBars(buckets, gran, stage, xRow, legend, opts) {
+      opts = opts || {};
       activeTrendBuckets = buckets;
-      const seriesTotals = new Map();
-      const getMap = (b) => {
+      // opts 允许调用方自定义取值口径（分 Agent 缓存趋势）；缺省保持原有按端/按软件堆叠行为
+      const getMap = opts.getMap || ((b) => {
         if (trendStack === 'machine') return globalMetric === 'cost' ? (b.cost_by_machine || {}) : (b.by_machine || {});
         return globalMetric === 'cost' ? (b.cost_by_client || {}) : (b.by_client || {});
-      };
+      });
+      const getTotal = opts.getTotal || ((b) => globalMetric === 'cost' ? (b.cost || 0) : (b.total || 0));
+      const fmtVal = opts.format || ((v) => globalMetric === 'cost' ? usdCompact(v) : formatTokens(v));
+      const colorFor = opts.colorOf || ((k, idx) => trendStack === 'machine' ? getMachineColor(k) : STACK_PALETTE[idx % STACK_PALETTE.length]);
+      activeTrendOpts = { getMap, getTotal, fmtVal };
+
+      const seriesTotals = new Map();
       let maxVal = 0;
       for (const b of buckets) {
-        const v = globalMetric === 'cost' ? (b.cost || 0) : (b.total || 0);
+        const v = getTotal(b);
         if (v > maxVal) maxVal = v;
         for (const [k, val] of Object.entries(getMap(b))) {
           seriesTotals.set(k, (seriesTotals.get(k) || 0) + Number(val || 0));
@@ -2058,15 +2195,12 @@
       }
 
       const seriesOrder = [...seriesTotals.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]);
-      const colorOf = new Map(seriesOrder.map((k, idx) => [
-        k,
-        trendStack === 'machine' ? getMachineColor(k) : STACK_PALETTE[idx % STACK_PALETTE.length]
-      ]));
+      const colorOf = new Map(seriesOrder.map((k, idx) => [k, colorFor(k, idx)]));
       const todayStr = serverTodayStr || formatDate(new Date());
       const curMonthStr = todayStr.slice(0, 7);
 
       stage.innerHTML = buckets.map((b, idx) => {
-        const totalVal = globalMetric === 'cost' ? (b.cost || 0) : (b.total || 0);
+        const totalVal = getTotal(b);
         const hPct = totalVal > 0 ? Math.max(2, (totalVal / maxVal) * 100) : 0;
         const m = getMap(b);
         const segs = seriesOrder.map(s => {
@@ -2074,7 +2208,7 @@
           if (sv <= 0 || totalVal <= 0) return '';
           return `<div class="trend-seg" style="height: ${(sv / totalVal) * 100}%; background: ${colorOf.get(s)};"></div>`;
         }).join('');
-        const clickHandler = gran === 'hour' ? '' : `onclick="onTrendBarClick('${escHtml(b.key)}', '${gran}')"`;
+        const clickHandler = (gran === 'hour' || opts.noClick) ? '' : `onclick="onTrendBarClick('${escHtml(b.key)}', '${gran}')"`;
         return `
           <div class="trend-col" ${clickHandler}
                onmouseenter="showTrendTip(${idx}, '${gran}', event)"
@@ -2088,9 +2222,10 @@
       xRow.innerHTML = buckets.map((b, idx) => {
         let lbl = b.key;
         if (gran === 'month') lbl = `${parseInt(b.key.slice(5, 7), 10)}月`;
+        else if (gran === 'hour') lbl = (idx % 2 === 0) ? `${b.key.slice(11)}:00` : '';
         else if (gran === 'day' && buckets.length <= 7) lbl = `${b.key.slice(5)} ${WEEKDAY_NAMES[parseIsoDate(b.key).getDay()]}`;
         else if (gran === 'day') lbl = (!dense || idx % 2 === 0 || idx === buckets.length - 1) ? b.key.slice(8) : '';
-        const isToday = (gran === 'month' ? b.key === curMonthStr : b.key === todayStr);
+        const isToday = (gran === 'month' ? b.key === curMonthStr : (gran === 'hour' ? b.key.slice(0, 10) === todayStr : b.key === todayStr));
         return `<div class="trend-x-label ${isToday ? 'is-today' : ''}">${escHtml(lbl)}</div>`;
       }).join('');
 
@@ -2098,7 +2233,7 @@
         <div class="trend-legend-item">
           <span class="trend-legend-dot" style="background: ${colorOf.get(s)};"></span>
           <span>${escHtml(s)}</span>
-          <span style="color: var(--muted);">(${globalMetric === 'cost' ? usdCompact(seriesTotals.get(s)) : formatTokens(seriesTotals.get(s))})</span>
+          <span style="color: var(--muted);">(${fmtVal(seriesTotals.get(s))})</span>
         </div>
       `).join('');
     }
@@ -2107,17 +2242,20 @@
       const tip = document.getElementById('hmTooltip');
       const b = activeTrendBuckets[idx];
       if (!tip || !b) return;
-      const m = trendStack === 'machine'
+      const o = activeTrendOpts || {};
+      const m = o.getMap ? o.getMap(b) : (trendStack === 'machine'
         ? (globalMetric === 'cost' ? (b.cost_by_machine || {}) : (b.by_machine || {}))
-        : (globalMetric === 'cost' ? (b.cost_by_client || {}) : (b.by_client || {}));
+        : (globalMetric === 'cost' ? (b.cost_by_client || {}) : (b.by_client || {})));
+      const fmt = o.fmtVal || ((v) => globalMetric === 'cost' ? usd(v) : formatTokens(v));
       const parts = Object.entries(m).sort((a, c) => c[1] - a[1]).slice(0, 6);
       const breakdownHtml = parts.map(([k, v]) =>
-        `<div class="hm-tip-body">${escHtml(k)}: <strong>${globalMetric === 'cost' ? usd(v) : formatTokens(v)}</strong></div>`
+        `<div class="hm-tip-body">${escHtml(k)}: <strong>${fmt(v)}</strong></div>`
       ).join('');
       const actionText = gran === 'month' ? '👆 点击进入该月详情' : gran === 'day' ? '👆 点击进入该日详情' : '';
+      const totalVal = o.getTotal ? o.getTotal(b) : (globalMetric === 'cost' ? (b.cost || 0) : (b.total || 0));
       tip.innerHTML = `
         <div class="hm-tip-date">${escHtml(b.key)} (UTC+8)</div>
-        <div class="hm-tip-body">总计: <strong>${formatTokens(b.total)}</strong> · <strong>${usd(b.cost)}</strong></div>
+        <div class="hm-tip-body">总计: <strong>${fmt(totalVal)}</strong> · <strong>${usd(b.cost || 0)}</strong></div>
         ${breakdownHtml}
         ${actionText ? `<div class="hm-tip-action">${actionText}</div>` : ''}
       `;
@@ -2244,12 +2382,243 @@
                 <span>${escHtml(m.model)}</span>
                 <span class="tag" style="font-size:10.5px;">${escHtml(m.vendor)}</span>
               </span>
-              <span><strong>${fmtMetric(m.tokens, m.cost)}</strong> · <span style="color:var(--green-dark)">Cache ${m.hit.toFixed(0)}%</span></span>
+              <span><strong>${fmtMetric(m.tokens, m.cost)}</strong> · <span style="color:var(--green-dark)" title="模型级命中率（${escHtml(cacheScopeLabel())}）">Cache ${m.hit.toFixed(0)}%</span></span>
             </div>
             <div class="bar-track"><div class="bar-fill" style="width:${pct}%; background:${m.color}"></div></div>
           </div>
         `;
       }).join('') : `<div style="color:var(--muted);font-size:13px;">暂无模型记录</div>`;
+    }
+
+    // ============ Agent 维度：筛选条 / 概览 / Agent×Model / 分 Agent 缓存 ============
+    function renderAgentFilterBar() {
+      const bar = document.getElementById('agentFilterBar');
+      if (!bar) return;
+      const items = (agentsData && agentsData.items) || [];
+      bar.innerHTML = `<span class="filter-label">筛选 Agent：</span>
+        <button class="device-pill ${selectedClient === '' ? 'active' : ''}" onclick="selectClientFilter('')">
+          全部 Agent (${items.length || 0})
+        </button>` +
+        items.map(it => {
+          const isSel = selectedClient === it.client;
+          const share = ((it.share_tokens || 0) * 100).toFixed(1);
+          return `
+            <button class="device-pill ${isSel ? 'active' : ''}" data-client="${escHtml(it.client)}" onclick="selectClientFilter(this.dataset.client)" title="${escHtml(it.client)} · Token 占比 ${share}%">
+              <span class="app-tag" style="margin:0;">${escHtml(it.client)}</span>
+              <span style="color:var(--muted);font-size:11px;">${share}%</span>
+            </button>
+          `;
+        }).join('');
+    }
+
+    function agentCacheBadges(item) {
+      const c = item.cache || {};
+      const sem = c.semantics || {};
+      const badges = [];
+      if (!(c.read > 0)) badges.push('<span class="tag" title="该 Agent 未上报任何 cache_read">无缓存</span>');
+      if (!(c.write > 0)) badges.push('<span class="tag" title="该 Agent 未上报 cache_write，复用比/写读比不可用">未采集写入</span>');
+      if (sem.has_reasoning) badges.push('<span class="tag" title="total 中包含推理 token">含推理</span>');
+      if (sem.input_includes_cache) badges.push('<span class="tag" title="input 已含 cache_read，比率会双算">input 含缓存</span>');
+      return badges.length ? badges.join(' ') : '<span class="tag">口径完整</span>';
+    }
+
+    function pctText(v) {
+      return v === null || v === undefined ? 'N/A' : (v * 100).toFixed(1) + '%';
+    }
+
+    function renderAgentOverviewTable() {
+      const el = document.getElementById('agentOverviewTable');
+      if (!el) return;
+      const items = agentItems();
+      if (!items.length) {
+        el.innerHTML = `<div class="empty-state">该周期暂无 Agent 数据</div>`;
+        return;
+      }
+      const rows = items.map(it => {
+        const prev = it.prev;
+        const delta = prev && prev.total > 0
+          ? formatDeltaBadge(it.total, prev.total, false)
+          : { text: '新增', cls: 'flat' };
+        const topModel = (it.by_models && it.by_models[0]) ? it.by_models[0].model : '-';
+        return `
+          <tr>
+            <td><span class="app-tag">${escHtml(it.client)}</span></td>
+            <td class="num"><strong>${fmtMetric(it.total, it.cost)}</strong></td>
+            <td class="num">${((it.share_tokens || 0) * 100).toFixed(1)}%</td>
+            <td class="num">${((it.share_cost || 0) * 100).toFixed(1)}%</td>
+            <td class="num">${it.models}</td>
+            <td class="num">${it.machines}</td>
+            <td title="主力模型：${escHtml(topModel)}">${escHtml(topModel)}</td>
+            <td class="num"><span class="delta ${delta.cls}">${escHtml(delta.text)}</span></td>
+            <td class="num" style="color:var(--green-dark);font-weight:600" title="严格命中率 CR/(Input+CR+CW)">${pctText(it.cache && it.cache.hit_rate)}</td>
+            <td>${formatTimeWithRel(it.last_active_at)}</td>
+          </tr>`;
+      }).join('');
+      el.innerHTML = `
+        <table>
+          <thead><tr>
+            <th>Agent</th><th class="num">用量</th><th class="num">Token 占比</th><th class="num">费用占比</th>
+            <th class="num">模型数</th><th class="num">机器数</th><th>主力模型</th><th class="num">环比</th>
+            <th class="num">缓存命中率</th><th>最近活跃</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    function switchAgentModelView(v) {
+      agentModelView = v;
+      document.querySelectorAll('#agentModelSeg button').forEach(b => b.classList.toggle('active', b.dataset.am === v));
+      renderAgentModelMatrix();
+    }
+
+    function renderAgentModelMatrix() {
+      const el = document.getElementById('agentModelMatrix');
+      if (!el) return;
+      const items = agentItems();
+      if (!items.length) {
+        el.innerHTML = `<div class="empty-state">该周期暂无 Agent × Model 数据</div>`;
+        return;
+      }
+      const modelTotals = new Map();
+      for (const it of items) {
+        for (const m of (it.by_models || [])) {
+          modelTotals.set(m.model, (modelTotals.get(m.model) || 0) + (m.total || 0));
+        }
+      }
+      const topModels = [...modelTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(e => e[0]);
+      const cellOf = (agent, model) => (agent.by_models || []).find(m => m.model === model);
+      const cellValue = (c) => c ? (globalMetric === 'cost' ? c.cost : c.total) : 0;
+      const maxCell = Math.max(1, ...items.flatMap(it => topModels.map(m => cellValue(cellOf(it, m)))));
+
+      const cellHtml = (c) => {
+        const v = cellValue(c);
+        const alpha = v > 0 ? (0.08 + 0.35 * (v / maxCell)).toFixed(2) : 0;
+        const tip = c ? `命中率 ${pctText(c.cache && c.cache.hit_rate)} · Agent 内占比 ${pctText(c.share_tokens)}` : '无用量';
+        return `<td><div class="matrix-cell" title="${escHtml(tip)}" style="background:${v > 0 ? `rgba(0,113,227,${alpha})` : '#f5f5f7'}; color:${v > 0 ? '#1d1d1f' : '#aeaeb2'}">${v > 0 ? fmtMetric(c.total, c.cost) : '-'}</div></td>`;
+      };
+
+      if (agentModelView === 'agent') {
+        let html = `<table><thead><tr><th>Agent \\ 模型</th>${topModels.map(m => `<th style="text-align:center">${escHtml(m)}</th>`).join('')}</tr></thead><tbody>`;
+        for (const it of items) {
+          html += `<tr><td style="font-weight:600;white-space:nowrap;"><span class="app-tag">${escHtml(it.client)}</span></td>`;
+          for (const m of topModels) html += cellHtml(cellOf(it, m));
+          html += '</tr>';
+        }
+        el.innerHTML = html + '</tbody></table>';
+        return;
+      }
+
+      let html = `<table><thead><tr><th>模型 \\ Agent</th>${items.map(it => `<th style="text-align:center">${escHtml(it.client)}</th>`).join('')}</tr></thead><tbody>`;
+      for (const m of topModels) {
+        html += `<tr><td style="font-weight:600;white-space:nowrap;">${escHtml(m)}</td>`;
+        for (const it of items) html += cellHtml(cellOf(it, m));
+        html += '</tr>';
+      }
+      el.innerHTML = html + '</tbody></table>';
+    }
+
+    function renderAgentCacheTable() {
+      const el = document.getElementById('agentCacheTable');
+      if (!el) return;
+      const items = agentItems();
+      if (!items.length) {
+        el.innerHTML = `<div class="empty-state">该周期暂无 Agent 缓存数据</div>`;
+        return;
+      }
+      const rows = items.map(it => {
+        const c = it.cache || {};
+        return `
+          <tr>
+            <td><span class="app-tag">${escHtml(it.client)}</span></td>
+            <td class="num ${c.read > 0 ? 'cache-highlight' : ''}">${formatTokens(c.read || 0)}</td>
+            <td class="num">${formatTokens(c.write || 0)}</td>
+            <td class="num" style="color:var(--green-dark);font-weight:600" title="CR / (Input + CR + CW)">${pctText(c.hit_rate)}</td>
+            <td class="num" title="CR / (Input + CR)">${pctText(c.hit_rate_legacy)}</td>
+            <td class="num" title="CR / (CR + CW)，仅当上报了 cache_write 时可用">${pctText(c.reuse_ratio)}</td>
+            <td class="num" title="CW / CR，缓存抖动指标">${pctText(c.write_read_ratio)}</td>
+            <td class="num">${pctText(c.read_share_of_total)}</td>
+            <td>${agentCacheBadges(it)}</td>
+          </tr>`;
+      }).join('');
+      el.innerHTML = `
+        <table>
+          <thead><tr>
+            <th>Agent</th><th class="num">Cache Read</th><th class="num">Cache Write</th>
+            <th class="num">严格命中率</th><th class="num">Legacy 命中率</th>
+            <th class="num">复用比</th><th class="num">写读比</th><th class="num">缓存占总 Token</th><th>口径</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    function switchAgentCacheMetric(m) {
+      agentCacheMetric = m;
+      document.querySelectorAll('#agentCacheMetricSeg button').forEach(b => b.classList.toggle('active', b.dataset.acm === m));
+      renderAgentCacheTrend();
+    }
+
+    function renderAgentCacheTrend() {
+      const stage = document.getElementById('agentCacheStage');
+      const xRow = document.getElementById('agentCacheXRow');
+      const legend = document.getElementById('agentCacheLegend');
+      if (!stage) return;
+      const src = currentPeriod === 'day' ? hourTrendData : trendData;
+      const buckets = (src && src.buckets) || [];
+      if (!buckets.length) {
+        stage.innerHTML = `<div style="color: var(--muted); font-size: 13px; margin: auto;">该周期暂无趋势数据</div>`;
+        if (xRow) xRow.innerHTML = '';
+        if (legend) legend.innerHTML = '';
+        return;
+      }
+      const gran = (src && src.granularity) || 'day';
+      const metric = agentCacheMetric;
+
+      if (metric === 'hit') {
+        // 命中率不可堆叠，用多序列折线展示
+        const names = new Set();
+        for (const b of buckets) for (const k of Object.keys(b.by_client_cache || {})) names.add(k);
+        const list = [...names];
+        const colors = new Map(list.map((n, i) => [n, STACK_PALETTE[i % STACK_PALETTE.length]]));
+        const w = 720, h = 160, pad = 24;
+        const lines = list.map(n => {
+          const pts = buckets.map((b, i) => {
+            const cc = (b.by_client_cache || {})[n];
+            if (!cc) return null;
+            const v = (cc.hit_rate || 0) * 100;
+            const x = buckets.length > 1 ? pad + (i / (buckets.length - 1)) * (w - pad * 2) : w / 2;
+            const y = h - pad - (v / 100) * (h - pad * 2);
+            return `${x.toFixed(1)},${y.toFixed(1)}`;
+          }).filter(Boolean).join(' ');
+          return pts ? `<polyline fill="none" stroke="${colors.get(n)}" stroke-width="2" points="${pts}" />` : '';
+        }).join('');
+        stage.innerHTML = `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none">${lines}</svg>`;
+        if (xRow) xRow.innerHTML = buckets.map(b => `<div class="trend-x-label">${escHtml(gran === 'hour' ? b.key.slice(11) + ':00' : b.key.slice(5))}</div>`).join('');
+        if (legend) legend.innerHTML = list.map(n => `<div class="trend-legend-item"><span class="trend-legend-dot" style="background:${colors.get(n)};"></span><span>${escHtml(n)}</span></div>`).join('');
+        return;
+      }
+
+      drawStackedBars(buckets, gran, stage, xRow, legend, {
+        noClick: true,
+        getMap: (b) => {
+          const out = {};
+          for (const [k, v] of Object.entries(b.by_client_cache || {})) out[k] = Number(v[metric] || 0);
+          return out;
+        },
+        getTotal: (b) => {
+          let s = 0;
+          for (const v of Object.values(b.by_client_cache || {})) s += Number(v[metric] || 0);
+          return s;
+        },
+        format: (v) => formatTokens(v),
+        colorOf: (k, idx) => STACK_PALETTE[idx % STACK_PALETTE.length]
+      });
+    }
+
+    function renderAgentSections() {
+      renderAgentOverviewTable();
+      renderAgentModelMatrix();
+      renderAgentCacheTable();
+      renderAgentCacheTrend();
     }
 
     // ============ 页面 2：多端对比与健康度 ============
@@ -2311,7 +2680,7 @@
           </div>
           <div class="dev-metrics">
             <div><div class="lbl">最近活跃</div><div class="val">${escHtml(formatShortTs(d.activeTs))}</div></div>
-            <div><div class="lbl">缓存命中</div><div class="val" style="color:var(--green-dark)">${d.hit.toFixed(1)}%</div></div>
+            <div><div class="lbl">缓存命中</div><div class="val" style="color:var(--green-dark)" title="${escHtml(cacheScopeLabel())}">${d.hit.toFixed(1)}%</div></div>
             <div><div class="lbl">上次同步</div><div class="val">${escHtml(formatShortTs(d.syncTs))}</div></div>
             <div><div class="lbl">混合单价</div><div class="val">$${d.unitCost.toFixed(2)}/1M</div></div>
           </div>
@@ -2402,7 +2771,7 @@
                 <td>${syncHealthBadge(d.syncTs)} <span style="font-size:11.5px;color:var(--muted);margin-left:4px;">${escHtml(formatShortTs(d.syncTs))}</span></td>
                 <td class="num"><strong>${fmtMetric(d.tokens, d.cost)}</strong></td>
                 <td class="num">${fmtMetric(d.dailyAvgTokens, d.dailyAvgCost)}/天</td>
-                <td class="num" style="color:var(--green-dark);font-weight:600">${d.hit.toFixed(1)}%</td>
+                <td class="num" style="color:var(--green-dark);font-weight:600" title="${escHtml(cacheScopeLabel())}">${d.hit.toFixed(1)}%</td>
                 <td class="num">$${d.unitCost.toFixed(2)}</td>
                 <td class="num">${d.weekendRatio !== null ? d.weekendRatio.toFixed(1) + '%' : '-'}</td>
               </tr>
@@ -2488,13 +2857,17 @@
     function renderTokenBreakdownAndWeekdayWeekend() {
       const items = getFilteredItems(cachedRawItems);
       const { totals } = normalizeModelMap(items);
-      const tot = totals.input + totals.output + totals.cr + totals.cw;
       const parts = [
         { name: 'CacheRead (缓存命中复用)', val: totals.cr, color: '#34c759' },
         { name: 'Input (常规输入)', val: totals.input, color: '#0071e3' },
         { name: 'CacheWrite (缓存写入)', val: totals.cw, color: '#af52de' },
-        { name: 'Output (模型生成输出)', val: totals.output, color: '#ff9500' }
+        { name: 'Output (模型生成输出)', val: totals.output, color: '#ff9500' },
+        { name: 'Reasoning (推理)', val: totals.reasoning || 0, color: '#5856d6' }
       ];
+      const tot = parts.reduce((s, p) => s + (p.val || 0), 0);
+      const closureNote = totals.total > 0 && Math.abs(tot - totals.total) > 0
+        ? `<div style="font-size:11px;color:var(--muted);margin-top:6px;">分项合计 ${formatTokens(tot)} / 总 Tokens ${formatTokens(totals.total)}</div>`
+        : '';
 
       document.getElementById('tokenTypeBreakdown').innerHTML = tot > 0 ? `
         <div style="height:15px; border-radius:99px; overflow:hidden; display:flex; margin-bottom:14px;">
@@ -2508,6 +2881,7 @@
             </div>
           `).join('')}
         </div>
+        ${closureNote}
       ` : `<div style="color:var(--muted);font-size:13px;">该周期暂无 Token 明细</div>`;
 
       const wwMap = computeWeekendRatioByMachine();
@@ -2836,7 +3210,7 @@
                 <span class="vendor-badge-tag highlight">占总费用 ${costPct}%</span>
                 <span class="vendor-badge-tag">占总Tokens ${tokensPct}%</span>
               </div>
-              <div class="vendor-sub"><span>输入: ${formatTokens(v.input)}</span><span>·</span><span>输出: ${formatTokens(v.output)}</span><span>·</span><span>缓存读取: ${formatTokens(v.cr)} (${cacheHit}% 命中)</span></div>
+              <div class="vendor-sub" title="${escHtml(cacheScopeLabel())}"><span>输入: ${formatTokens(v.input)}</span><span>·</span><span>输出: ${formatTokens(v.output)}</span><span>·</span><span>缓存读取: ${formatTokens(v.cr)} (${cacheHit}% 命中)</span></div>
             </div>
             <div class="vendor-stats">
               <div><div class="vendor-stat-val">${formatTokens(v.tokens)}</div><div class="vendor-stat-label">tokens</div></div>
@@ -2900,7 +3274,7 @@
     async function loadHeatmap() {
       try {
         const mf = selectedMachine ? `&machine=${encodeURIComponent(selectedMachine)}` : '';
-        const res = await fetch(`/api/heatmap?days=${heatmapRange}${mf}`);
+        const res = await fetch(`/api/heatmap?days=${heatmapRange}${mf}${clientFilterParam()}`);
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const json = await res.json();
         if (json.server_today) serverTodayStr = json.server_today;
@@ -3045,8 +3419,13 @@
     updateUI();
     loadData();
     loadHeatmap();
-    setInterval(() => loadHeatmap(), 15 * 60 * 1000);
-    setInterval(() => loadData(), 30000);
+
+    // 轮询：页面不可见时暂停，恢复可见时立即刷新一次
+    setInterval(() => { if (!document.hidden) loadHeatmap(); }, 15 * 60 * 1000);
+    setInterval(() => { if (!document.hidden) loadData(); }, 30000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) { loadData(); loadHeatmap(); }
+    });
   </script>
 </body>
 </html>
